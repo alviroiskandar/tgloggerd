@@ -163,6 +163,16 @@ public:
 		   Handler h);
 
 	/*
+	 * As route(), but the handler runs on the I/O thread, without a
+	 * handler thread or a place in the in-flight cap: it is answered
+	 * while every handler thread is busy with slow requests (a fetch
+	 * waiting on Telegram, a database that is down). The handler must
+	 * not block: only counters and short locks. Call before start().
+	 */
+	void inlineRoute(const std::string &method, const std::string &pattern,
+			 Handler h);
+
+	/*
 	 * Register a GET route answered with a stream of content_type
 	 * (chunked on HTTP/1.1, delimited by the close on HTTP/1.0). The
 	 * connection is closed when the stream ends. Call before start().

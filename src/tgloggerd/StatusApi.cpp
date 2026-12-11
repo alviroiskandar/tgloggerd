@@ -11,7 +11,13 @@ void registerStatusApi(InternalApi &api,
 		       std::function<blob::Counters()> store,
 		       std::function<DbStatus()> db)
 {
-	api.route("GET", "/v1/status",
+	/*
+	 * On the I/O thread: the web and the monitor ask for the status to
+	 * tell whether the daemon is there at all, which must not wait
+	 * behind handler threads busy with slow requests. Everything below
+	 * is a counter or a short lock.
+	 */
+	api.inlineRoute("GET", "/v1/status",
 		  [status = std::move(status), store = std::move(store),
 		   db = std::move(db)](const InternalApi::Request &) {
 		TDLib::Status st = status();

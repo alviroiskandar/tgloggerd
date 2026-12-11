@@ -18,6 +18,11 @@
 #include <cstdlib>
 #include <ctime>
 #include <mutex>
+#include <chrono>
+#include <vector>
+#include <thread>
+#include <future>
+#include <condition_variable>
 #include <random>
 #include <string>
 
@@ -101,6 +106,23 @@ int main(void)
 	}, [&] {
 		std::lock_guard<std::mutex> lk(mtx);
 		return dbs;
+	});
+
+	/*
+	 * A route that holds its handler thread until released, as a fetch
+	 * waiting on Telegram does; the API runs with one handler thread.
+	 */
+	std::mutex slow_mtx;
+	std::condition_variable slow_cv;
+	bool slow_release = false;
+	int slow_entered = 0;
+	api.route("GET", "/v1/slow", [&](const InternalApi::Request &) {
+		std::unique_lock<std::mutex> lk(slow_mtx);
+		slow_entered++;
+		slow_cv.notify_all();
+		slow_cv.wait_for(lk, std::chrono::seconds(30),
+				 [&] { return slow_release; });
+		return InternalApi::Response{};
 	});
 
 	/* A random high port; retry a few on a clash with another test. */
@@ -196,6 +218,33 @@ int main(void)
 			      c.since + 8 &&
 		      j["db"].value("serial_queue", (uint64_t)0) == b + 9,
 		      "db has the retry counters and the queue depth");
+	}
+
+	printf("GET /v1/status while every handler thread is busy\n");
+	{
+		std::vector<std::thread> slow;
+		for (int i = 0; i < 3; i++)
+			slow.emplace_back([&] { get(port, "/v1/slow", bearer); });
+		{
+			std::unique_lock<std::mutex> lk(slow_mtx);
+			slow_cv.wait_for(lk, std::chrono::seconds(10),
+					 [&] { return slow_entered > 0; });
+		}
+		auto st = std::async(std::launch::async, [&] {
+			return get(port, "/v1/status", bearer);
+		});
+		const bool quick = st.wait_for(std::chrono::seconds(2)) ==
+				   std::future_status::ready;
+		{
+			std::lock_guard<std::mutex> lk(slow_mtx);
+			slow_release = true;
+		}
+		slow_cv.notify_all();
+		Reply sr = st.get();
+		for (auto &t : slow)
+			t.join();
+		CHECK(quick && sr.status == 200,
+		      "answers at once, not behind the slow requests");
 	}
 
 	api.stop();

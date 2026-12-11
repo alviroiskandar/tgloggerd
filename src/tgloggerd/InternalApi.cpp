@@ -129,6 +129,8 @@ struct Route {
 	std::vector<std::string>	segs;
 	size_t				literals;
 	InternalApi::Handler		handler;
+	/* Run on the I/O thread, not the handler pool (inlineRoute). */
+	bool				inline_io = false;
 	/* Set for a stream route instead of handler. */
 	InternalApi::StreamOpener	open;
 	std::string			content_type;
@@ -298,6 +300,11 @@ private:
 				     keep, ver);
 				return;
 			}
+		}
+
+		if (rt->inline_io) {
+			send(api_.run(*rt, r), keep, ver);
+			return;
 		}
 
 		if (api_.inflight.fetch_add(1) >= api_.max_inflight) {
@@ -677,6 +684,13 @@ void InternalApi::route(const std::string &method, const std::string &pattern,
 		rt.literals += is_capture(s) ? 0 : 1;
 	rt.handler = std::move(h);
 	impl_->routes.push_back(std::move(rt));
+}
+
+void InternalApi::inlineRoute(const std::string &method,
+			      const std::string &pattern, Handler h)
+{
+	route(method, pattern, std::move(h));
+	impl_->routes.back().inline_io = true;
 }
 
 void InternalApi::streamRoute(const std::string &pattern,
