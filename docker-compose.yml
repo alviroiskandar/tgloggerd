@@ -27,6 +27,24 @@ x-build: &build
   # via TG_UID / TG_GID in .env (e.g. set them to `id -u` / `id -g`).
   user: "${TG_UID:-1000}:${TG_GID:-1000}"
 
+# The services built from the checkout mount all of it at /workspace, and
+# with it env/, which holds every secret. Compose reads the env_file
+# entries on the host and passes each service only its own, and nothing
+# in the containers reads env/ (run.sh, the daemons, the web services),
+# so each of them gets an empty tmpfs over it instead: a file-read bug in
+# one of them cannot reach the others' secrets. The tmpfs belongs to root
+# and the services run as TG_UID, so nothing can be written into it
+# either. The mode is explicit because the mount otherwise copies the
+# covered directory's; and only a path that exists in every checkout
+# (env/ holds its README) may be masked, as Docker would create a missing
+# one on the host, owned by root.
+x-mask-env: &mask-env
+  type: tmpfs
+  target: /workspace/env
+  tmpfs:
+    size: 65536
+    mode: 0o755
+
 services:
   mysql:
     image: mysql:9.7.4.1@sha256:c9a3824e69ce61f18b2573ec26639904bd83e772e922439523729983d0d12330
@@ -106,6 +124,7 @@ services:
     # files downloaded under data/storage.
     volumes:
       - .:/workspace
+      - *mask-env
       # TG_TDLIB_DB_DIR (in .env) can put TDLib's database on a volume of
       # its own, mounted here; point TG_DATA_DIR at /tgdb to use it. Its
       # downloaded files stay where TG_TDLIB_FILES_DIR says.
@@ -153,6 +172,7 @@ services:
       - env/app-key.env
     volumes:
       - .:/workspace
+      - *mask-env
       # The file store's volume, as in the daemon (WEB_STORAGE_DIR,
       # TG_TDLIB_FILES_DIR).
       - ${TG_STORE_VOLUME_DIR:-./data/storage}:/tgstore
@@ -183,6 +203,7 @@ services:
       - env/telegram-api.env
     volumes:
       - .:/workspace
+      - *mask-env
     networks:
       tgnet:
         ipv4_address: 10.0.88.6
@@ -204,6 +225,7 @@ services:
       - env/smtp.env
     volumes:
       - .:/workspace
+      - *mask-env
       # The file store's volume, as in the daemon (WEB_STORAGE_DIR).
       - ${TG_STORE_VOLUME_DIR:-./data/storage}:/tgstore
       # The render service's socket (RENDER_SOCKET); pages fall back to
