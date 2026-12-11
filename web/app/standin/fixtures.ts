@@ -1107,8 +1107,17 @@ function photoEvent(owner, e, i: number) {
 	if (e.kind !== 'photo') return { photo: null };
 	return photoSet(i) ? { photo: photoUrl(photoId(owner, i), i), photo_id: photoId(owner, i) } : { photo: null, removed: true };
 }
-const userHistory = (usr) => getUserHistory(usr).map((e, i) => ({ kind: e.kind, at: iso(e.at), detail: e.detail, action: e.action, ...photoEvent(usr, e, i), ...usernameEvent(e, i) }));
-const groupHistory = (g) => getGroupHistory(g).map((e, i) => ({ kind: e.kind, at: iso(e.at), detail: e.detail, action: e.action, ...photoEvent(g, e, i), user: e.user ? userSummary(e.user, false) : undefined, ...usernameEvent(e, i) }));
+// The oldest entry of each kind on a timeline is its first (the value
+// first seen), as Go marks it over the whole timeline, whichever page
+// holds it: the earliest time, and of two at once the one listed later
+// (the timeline runs newest first).
+function markFirst<T extends { kind: string; at: string }>(list: T[]): (T & { first: boolean })[] {
+	const oldest = new Map<string, number>();
+	list.forEach((e, i) => { const j = oldest.get(e.kind); if (j === undefined || e.at <= list[j]!.at) oldest.set(e.kind, i); });
+	return list.map((e, i) => ({ ...e, first: oldest.get(e.kind) === i }));
+}
+const userHistory = (usr) => markFirst(getUserHistory(usr).map((e, i) => ({ kind: e.kind, at: iso(e.at), detail: e.detail, action: e.action, ...photoEvent(usr, e, i), ...usernameEvent(e, i) })));
+const groupHistory = (g) => markFirst(getGroupHistory(g).map((e, i) => ({ kind: e.kind, at: iso(e.at), detail: e.detail, action: e.action, ...photoEvent(g, e, i), user: e.user ? userSummary(e.user, false) : undefined, ...usernameEvent(e, i) })));
 
 // The photos an owner set (UserPhotos): the current photo first, then
 // the others newest first, as Go answers them. One owner in three has a

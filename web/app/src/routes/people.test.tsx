@@ -119,3 +119,17 @@ describe('group page', () => {
 		expect(screen.getByText(/@lkid_old/).textContent).toContain('(off)');
 	});
 });
+
+describe('history first entries in the stand-in', () => {
+	it.each(['users', 'groups'] as const)('marks the oldest entry of each kind of a %s timeline, one per kind', (kind) => {
+		const id = kind === 'users' ? String(contact) : String(groupId());
+		const [st, body] = historyApi(kind, id, new URLSearchParams({ limit: '500' }), 'superadmin');
+		expect(st).toBe(200);
+		const entries = (body as { entries: { kind: string; at: string; first: boolean }[] }).entries;
+		for (const k of new Set(entries.map((e) => e.kind))) {
+			const of = entries.filter((e) => e.kind === k);
+			expect(of.filter((e) => e.first)).toHaveLength(1);
+			expect(of.find((e) => e.first)!.at).toBe(of.map((e) => e.at).sort()[0]);
+		}
+	});
+});
