@@ -90,6 +90,19 @@ describe('user page', () => {
 		expect(screen.getByText('Username collectible status changed')).toBeTruthy();
 	});
 
+	it('shows an empty phone as hidden, not cleared, and an empty name as cleared', () => {
+		const p = userPage(contact);
+		const at = '2026-11-10T10:00:00Z';
+		const history = [
+			{ kind: 'phone' as const, at, detail: '' },
+			{ kind: 'name' as const, at, detail: '' },
+		];
+		renderPage(`/users/${contact}/history`, 'superadmin', { props: { ...p, history, history_next: null } });
+		const vals = [...document.querySelectorAll('.a-tl-val')].map((v) => v.textContent);
+		expect(vals).toEqual(['hidden', '(cleared)']);
+		expect(screen.getByText('hidden').getAttribute('title')).toMatch(/contacts and users who share it/);
+	});
+
 	it('says since when a lookup left the contact removed, and its last error', () => {
 		renderPage(`/users/${pending}`);
 		const b = screen.getByText(/removed this contact and has not added it back yet/).closest('.a-banner')!;
