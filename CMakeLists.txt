@@ -564,6 +564,15 @@ add_executable(recent_deletes_test EXCLUDE_FROM_ALL
 target_include_directories(recent_deletes_test PRIVATE src)
 target_compile_options(recent_deletes_test PRIVATE -Wall -Wextra)
 
+# Which name columns and name history rows a user report gives
+# (models::planUserName); not part of the default build:
+#   cmake --build build --target contact_name_test && build/contact_name_test
+add_executable(contact_name_test EXCLUDE_FROM_ALL
+	src/tgloggerd/tests/contact_name_test.cpp
+	src/tgloggerd/models/ContactName.cpp)
+target_include_directories(contact_name_test PRIVATE src)
+target_compile_options(contact_name_test PRIVATE -Wall -Wextra)
+
 # The TDLib message id helpers (MessageIds.hpp); not part of the default
 # build:
 #   cmake --build build --target message_ids_test && build/message_ids_test

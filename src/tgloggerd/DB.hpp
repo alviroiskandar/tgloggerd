@@ -633,8 +633,9 @@ public:
 
 	/*
 	 * Apply td_api::userFullInfo fields (bio, birthdate, personal chat)
-	 * onto an existing users row, recording the previous bio in
-	 * telegram_user_hist_bio when it changes. No-op if the user row is absent.
+	 * onto an existing users row, recording the new bio in
+	 * telegram_user_hist_bio when it changes (empty bios are not
+	 * recorded). No-op if the user row is absent.
 	 */
 	void upsertUserFullInfo(const models::UserFullInfo &fi);
 

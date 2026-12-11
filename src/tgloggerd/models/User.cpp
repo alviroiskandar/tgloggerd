@@ -136,19 +136,26 @@ void DB::upsertUser(const models::User &u)
 				  { (int64_t)u.id, h.first, h.second });
 		}
 
+		/*
+		 * A history row holds the phone number from its time on. A
+		 * new user's phone is recorded only when known: most users'
+		 * number is hidden from the account, and an empty first row
+		 * would read as a number cleared. Later changes record the
+		 * new value, an empty one meaning it became hidden.
+		 */
 		if (old.empty()) {
-			/* First time seeing this user - record the initial phone. */
-			tx.insert("INSERT INTO telegram_user_hist_phone_num"
-				  " (user_id, phone_number)"
-				  " VALUES (?, ?)",
-				  { (int64_t)u.id, u.phone_number });
+			if (!u.phone_number.empty())
+				tx.insert("INSERT INTO telegram_user_hist_phone_num"
+					  " (user_id, phone_number)"
+					  " VALUES (?, ?)",
+					  { (int64_t)u.id, u.phone_number });
 		} else {
 			std::string op = old[0][2].value_or("");
 			if (op != u.phone_number) {
 				tx.insert("INSERT INTO telegram_user_hist_phone_num"
 					  " (user_id, phone_number)"
 					  " VALUES (?, ?)",
-					  { (int64_t)u.id, op });
+					  { (int64_t)u.id, u.phone_number });
 			}
 		}
 

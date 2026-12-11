@@ -71,11 +71,13 @@ void DB::upsertGroup(const models::Group &g)
 				  " (group_id, title) VALUES (?, ?)",
 				  { (int64_t)g.id, g.title });
 		} else {
+			/* A history row holds the title from its time on:
+			 * a change records the new one. */
 			std::string ot = old[0][0].value_or("");
 			if (ot != g.title) {
 				tx.insert("INSERT INTO telegram_group_hist_title"
 					  " (group_id, title) VALUES (?, ?)",
-					  { (int64_t)g.id, ot });
+					  { (int64_t)g.id, g.title });
 			}
 		}
 
