@@ -103,6 +103,19 @@ describe('user page', () => {
 		expect(screen.getByText('hidden').getAttribute('title')).toMatch(/contacts and users who share it/);
 	});
 
+	it('says first seen for the oldest name and phone, changed for the rest', () => {
+		const p = userPage(contact);
+		const history = [
+			{ kind: 'name' as const, at: '2026-11-12T10:00:00Z', detail: 'Dewi P.', first: false },
+			{ kind: 'phone' as const, at: '2026-11-11T10:00:00Z', detail: '+62 811 0000 0001', first: true },
+			{ kind: 'name' as const, at: '2026-11-10T10:00:00Z', detail: 'Dewi', first: true },
+			{ kind: 'bio' as const, at: '2026-11-09T10:00:00Z', detail: 'hello', first: true },
+		];
+		renderPage(`/users/${contact}/history`, 'superadmin', { props: { ...p, history, history_next: null } });
+		const titles = [...document.querySelectorAll('.a-tl-title > span')].map((t) => t.textContent);
+		expect(titles).toEqual(['Name changed', 'Phone first seen', 'Name first seen', 'Bio changed']);
+	});
+
 	it('says since when a lookup left the contact removed, and its last error', () => {
 		renderPage(`/users/${pending}`);
 		const b = screen.getByText(/removed this contact and has not added it back yet/).closest('.a-banner')!;
@@ -112,6 +125,18 @@ describe('user page', () => {
 });
 
 describe('group page', () => {
+	it('says first seen for the oldest title, changed for the rest', () => {
+		const id = groupId();
+		const p = fixture<GroupProps>(`/groups/${id}/history`).props;
+		const history = [
+			{ kind: 'title' as const, at: '2026-11-12T10:00:00Z', detail: 'Kernel Hackers ID', first: false },
+			{ kind: 'title' as const, at: '2026-11-10T10:00:00Z', detail: 'Kernel Hackers', first: true },
+		];
+		renderPage(`/groups/${id}/history`, 'superadmin', { props: { ...p, history, history_next: null } });
+		const titles = [...document.querySelectorAll('.a-tl-title > span')].map((t) => t.textContent);
+		expect(titles).toEqual(['Title changed', 'Title first seen']);
+	});
+
 	it('pages the timeline by cursor', async () => {
 		const id = groupId();
 		const p = fixture<GroupProps>(`/groups/${id}/history`).props;

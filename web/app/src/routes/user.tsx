@@ -28,9 +28,13 @@ const KIND = {
 	name: [Type, 'Name changed'], username: [AtSign, 'Username'], bio: [Quote, 'Bio changed'],
 	phone: [Phone, 'Phone changed'], photo: [Image, 'Profile photo'],
 } as const;
+const FIRST = { name: 'Name first seen', phone: 'Phone first seen' } as const;
 
 function HistItem({ e, v, onPhoto }: { e: HistoryEntry; v: Viewer; onPhoto?: (id: number) => void }) {
-	const [I, title] = KIND[e.kind];
+	const [I, changed] = KIND[e.kind];
+	// The oldest entry of a value kind is the value first seen, not a
+	// change (the server marks it first, whichever page holds it).
+	const title = e.first && e.kind in FIRST ? FIRST[e.kind as keyof typeof FIRST] : changed;
 	let body;
 	if (e.kind === 'photo') {
 		const img = e.photo ? <PhotoImg className="a-tl-photo" src={e.photo} alt="" width={72} height={72} /> : null;

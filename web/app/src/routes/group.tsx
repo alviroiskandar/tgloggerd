@@ -78,7 +78,9 @@ function PinButton({ id, title }: { id: number; title: string }) {
 }
 
 function histItem(e: GroupHistoryEntry, onPhoto?: (id: number) => void): TlItem {
-	const [icon, title] = KIND[e.kind];
+	const [icon, changed] = KIND[e.kind];
+	// The oldest title entry is the title first seen, not a change.
+	const title = e.first && e.kind === 'title' ? 'Title first seen' : changed;
 	let body;
 	if (e.kind === 'photo') {
 		const img = e.photo ? <PhotoImg className="a-tl-photo" src={e.photo} alt="" width={72} height={72} /> : null;
