@@ -10,6 +10,7 @@ Usage: scripts/test-monitor.py [-v]
 """
 
 import base64
+import datetime
 import hashlib
 import http.server
 import importlib.util
@@ -143,6 +144,53 @@ class TdlibCheck(unittest.TestCase):
             msg = monitor.decide({"tdlib": "TDLib client waiting"}, state,
                                  1000.0 + i * 300, 6, 25, "h")
             self.assertEqual("tdlib: TDLib client waiting" in msg, want)
+
+
+class DrillCheck(unittest.TestCase):
+    """The restore drill's log, as its cron job writes it."""
+
+    def problems(self, lines, now=None, **raw):
+        d = tempfile.mkdtemp()
+        log = os.path.join(d, "drill.log")
+        if lines is not None:
+            with open(log, "w") as f:
+                f.write("".join(l + "\n" for l in lines))
+        raw.setdefault("TGL_MONITOR_DRILL_LOG", log)
+        run = monitor.Run(settings(**raw), {}, True)
+        return run.drill_problems(now or time.time())
+
+    def at(self, days_ago):
+        t = time.time() - days_ago * 86400
+        return datetime.datetime.fromtimestamp(t).astimezone().isoformat(
+            timespec="seconds")
+
+    def test_no_log_is_not_checked(self):
+        self.assertEqual(self.problems(None), [])
+
+    def test_recent_pass(self):
+        self.assertEqual(self.problems(
+            ["noise from the drill", f"{self.at(3)} exit=0"]), [])
+
+    def test_failed_drill(self):
+        p = self.problems([f"{self.at(40)} exit=0", f"{self.at(2)} exit=1"])
+        self.assertEqual(len(p), 1)
+        self.assertIn("failed (exit 1", p[0])
+
+    def test_old_drill(self):
+        p = self.problems([f"{self.at(36)} exit=0"])
+        self.assertEqual(p, ["last restore drill 36 days old"])
+
+    def test_old_limit_setting(self):
+        self.assertEqual(self.problems([f"{self.at(36)} exit=0"],
+                                       TGL_MONITOR_DRILL_DAYS="40"), [])
+
+    def test_log_without_a_finished_drill(self):
+        self.assertEqual(self.problems(["starting mysql"]),
+                         ["no finished restore drill in its log"])
+
+    def test_off_when_setting_empty(self):
+        self.assertEqual(self.problems(["garbage"], TGL_MONITOR_DRILL_LOG=""),
+                         [])
 
 
 class IntegrityHook(unittest.TestCase):

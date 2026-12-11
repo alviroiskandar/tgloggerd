@@ -37,7 +37,10 @@ Checks:
               publish failed since the previous run
   disk        no watched file system is above TGL_MONITOR_DISK_PCT
   backup      the last backup set and its snapshot are under 26 hours old
-              (when TGL_MONITOR_BACKUP_DIR is set)
+              (when TGL_MONITOR_BACKUP_DIR is set), and the last restore
+              drill passed and is under TGL_MONITOR_DRILL_DAYS old (when
+              TGL_MONITOR_DRILL_LOG, the log the drill's cron job appends
+              "<time> exit=<status>" to, exists)
 
 With TGL_MONITOR_INTEGRITY_HOURS set, scripts/integrity-check.sh runs
 once in that many hours (its TGL_INTEGRITY_* settings may be in
@@ -123,6 +126,9 @@ class Settings:
         self.idle_min = int(g("TGL_MONITOR_IDLE_MINUTES", "30"))
         self.backup_dir = g("TGL_MONITOR_BACKUP_DIR", "")
         self.snap_dir = g("TGL_MONITOR_SNAPSHOT_DIR", "")
+        self.drill_log = g("TGL_MONITOR_DRILL_LOG", os.path.expanduser(
+            "~/.local/state/tgloggerd-drill/drill.log"))
+        self.drill_days = float(g("TGL_MONITOR_DRILL_DAYS", "35"))
         self.repeat_h = float(g("TGL_MONITOR_REPEAT_HOURS", "6"))
         self.digest_h = int(g("TGL_MONITOR_DIGEST_HOUR", "9"))
         self.state_dir = g("TGL_MONITOR_STATE_DIR", os.path.expanduser(
@@ -449,10 +455,42 @@ class Run:
                 newest = 0
             if now - newest >= 26 * 3600:
                 problems.append("no snapshot in 26 h")
+        problems += self.drill_problems(now)
         if problems:
             self.fail("backup", "; ".join(problems))
         else:
             self.ok("backup")
+
+    def drill_problems(self, now):
+        """The restore drill (scripts/backup-restore-test.sh, run monthly
+        by cron) appends "<ISO time> exit=<status>" to its log when it
+        ends. No log means no drill is set up: nothing to check."""
+        path = self.cfg.drill_log
+        if not path or not os.path.exists(path):
+            return []
+        last = None
+        try:
+            with open(path, errors="replace") as f:
+                for line in f:
+                    m = re.match(r"(\S+) exit=(\d+)\s*$", line)
+                    if m:
+                        last = m
+        except OSError as e:
+            return [f"restore drill log unreadable: {e.strerror}"]
+        if not last:
+            return ["no finished restore drill in its log"]
+        try:
+            when = datetime.datetime.fromisoformat(last.group(1)).timestamp()
+        except ValueError:
+            return [f"restore drill log: bad time {last.group(1)!r}"]
+        problems = []
+        if last.group(2) != "0":
+            problems.append(f"last restore drill failed (exit {last.group(2)},"
+                            f" {last.group(1)})")
+        age = (now - when) / 86400
+        if age >= self.cfg.drill_days:
+            problems.append(f"last restore drill {age:.0f} days old")
+        return problems
 
     def run_integrity(self):
         """Run scripts/integrity-check.sh when it is due; what it reports
