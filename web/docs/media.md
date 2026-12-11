@@ -78,7 +78,10 @@ start or from the range's first byte for one chunk (`TG_FETCH_CHUNK`).
   anything else is refused with 502 and logged. The web reads both
   settings from the environment it shares with the daemon, so a change
   of `TG_TDLIB_FILES_DIR` must reach the daemon, the web and webapi in
-  the same deploy, or the web refuses the daemon's new paths.
+  the same deploy, or the web refuses the daemon's new paths. In the
+  compose deployment the web services do not see TDLib's database
+  directory or data/users (docker-compose.yml), so partial files are
+  served only when `TG_TDLIB_FILES_DIR` is set outside them.
 
 Who may fetch is decided in one place (`src/media/Fetch.cpp`,
 `mayFetch()`), shared by this route and the chat pages:

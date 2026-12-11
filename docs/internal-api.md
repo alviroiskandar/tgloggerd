@@ -252,7 +252,7 @@ into TDLib's cache and the answer says where it is:
 
     200 {
       "state": "partial",
-      "path": "/workspace/data/users/main/tdlib/videos/file_12.mp4",
+      "path": "/workspace/data/storage/tdlib-files/videos/file_12.mp4",
       "offset": 0,
       "available": 16777216,
       "size": 2147483648
@@ -262,7 +262,10 @@ into TDLib's cache and the answer says where it is:
   files directory: `TG_TDLIB_FILES_DIR` when set, else
   `/workspace/<TG_DATA_DIR>/tdlib/` (the daemon checks; a client should
   check again before opening it). Every container mounts the
-  repository at `/workspace`, so the web opens the same path.
+  repository at `/workspace`, so the web opens the same path, but
+  only the daemon sees TDLib's database directory (under `/tgdb`) and
+  `data/users`, so in the compose deployment the web can open the
+  path only when `TG_TDLIB_FILES_DIR` is set outside them.
 - `available`: how many bytes from `offset` are present at `path`. At
   least 1, at most `size - offset`; it may be more than was asked for
   when an earlier request already fetched further, and it may be less

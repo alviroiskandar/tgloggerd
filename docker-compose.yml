@@ -44,6 +44,19 @@ x-mask-env: &mask-env
   tmpfs:
     size: 65536
     mode: 0o755
+# data/users holds TDLib sessions: discordd's bots' under discordd/, and
+# in a checkout from before the daemon's database moved to /tgdb, the
+# daemon's too. A session there can be copied and used from anywhere, so
+# the same mask hides it: the daemon reaches its own through /tgdb
+# (TG_DATA_DIR), the web services serve TDLib's partial files from
+# TG_TDLIB_FILES_DIR, which must not be under data/users, and discordd
+# gets its own directory back on top of the mask.
+x-mask-users: &mask-users
+  type: tmpfs
+  target: /workspace/data/users
+  tmpfs:
+    size: 65536
+    mode: 0o755
 
 services:
   mysql:
@@ -120,14 +133,18 @@ services:
       - env/app-key.env
       - env/telegram-api.env
     # The repository is both the build context and the runtime tree: source,
-    # the persisted build/ output, the TDLib session under data/users, and the
-    # files downloaded under data/storage.
+    # the persisted build/ output, and the files downloaded under
+    # data/storage. TDLib's session is under /tgdb (TG_DATA_DIR), since
+    # data/users is masked (x-mask-users).
     volumes:
       - .:/workspace
       - *mask-env
-      # TG_TDLIB_DB_DIR (in .env) can put TDLib's database on a volume of
-      # its own, mounted here; point TG_DATA_DIR at /tgdb to use it. Its
-      # downloaded files stay where TG_TDLIB_FILES_DIR says.
+      - *mask-users
+      # TDLib's database: TG_DATA_DIR must be under /tgdb, which is
+      # data/users (so /tgdb/main is data/users/main) unless
+      # TG_TDLIB_DB_DIR (in .env) puts it on a volume of its own; point
+      # TG_DATA_DIR at /tgdb then. Its downloaded files stay where
+      # TG_TDLIB_FILES_DIR says.
       - ${TG_TDLIB_DB_DIR:-./data/users}:/tgdb
       # TG_STORE_VOLUME_DIR (in .env) can put the file store and TDLib's
       # downloaded files on a volume of their own, mounted here as ONE
@@ -173,6 +190,7 @@ services:
     volumes:
       - .:/workspace
       - *mask-env
+      - *mask-users
       # The file store's volume, as in the daemon (WEB_STORAGE_DIR,
       # TG_TDLIB_FILES_DIR).
       - ${TG_STORE_VOLUME_DIR:-./data/storage}:/tgstore
@@ -204,6 +222,16 @@ services:
     volumes:
       - .:/workspace
       - *mask-env
+      - *mask-users
+      # The bots' sessions (DISCORDD_DATA_DIR, which must stay
+      # data/users/discordd), back on top of the mask. The directory is
+      # in every checkout; create_host_path off makes a missing one an
+      # error rather than a new directory owned by root.
+      - type: bind
+        source: ./data/users/discordd
+        target: /workspace/data/users/discordd
+        bind:
+          create_host_path: false
     networks:
       tgnet:
         ipv4_address: 10.0.88.6
@@ -226,6 +254,7 @@ services:
     volumes:
       - .:/workspace
       - *mask-env
+      - *mask-users
       # The file store's volume, as in the daemon (WEB_STORAGE_DIR).
       - ${TG_STORE_VOLUME_DIR:-./data/storage}:/tgstore
       # The render service's socket (RENDER_SOCKET); pages fall back to
