@@ -893,6 +893,13 @@ struct TDLib::Impl {
 	std::unordered_map<int64_t, int>		admin_poll_miss_;
 	bool						admin_poll_started_ = false;
 	bool						closing_ = false;
+	/*
+	 * Set when the daemon starts to stop (beginStop), before TDLib is
+	 * closed: background re-fetches (relink, repair, polls, thumbnails,
+	 * rechecks, full infos, contact backfill) are no longer sent, so the
+	 * stop does not wait on new queries. Loop thread only.
+	 */
+	bool						stopping_ = false;
 	double						admin_poll_interval_ = 300.0;
 	int						admin_poll_batch_ = 4;
 
@@ -3164,7 +3171,8 @@ void TDLib::Impl::drain_contact_backfill(void)
 		contacts_tick_ = now;
 		contacts_in_tick_ = 0;
 	}
-	while (contacts_in_tick_ < kContactPerSecond && !closing_) {
+	while (contacts_in_tick_ < kContactPerSecond && !closing_ &&
+	       !stopping_) {
 		int64_t uid;
 		{
 			std::lock_guard<std::mutex> lk(refetch_mtx_);
@@ -3532,7 +3540,7 @@ void TDLib::Impl::drain_refetch(void)
 	 * then lost: the queues were filled at startup, before TDLib was
 	 * ready. Leave them queued until it is.
 	 */
-	if (!is_authorized_ || closing_)
+	if (!is_authorized_ || closing_ || stopping_)
 		return;
 	drain_relink();
 	drain_community_full_info();
@@ -4960,6 +4968,11 @@ TDLib::Status TDLib::status(void) const
 	std::lock_guard<std::mutex> lk(impl_->requests_mtx_);
 	return { impl_->state_, impl_->state_since_,
 		 impl_->status_user_id_ };
+}
+
+void TDLib::beginStop(void)
+{
+	impl_->stopping_ = true;
 }
 
 void TDLib::close(void)

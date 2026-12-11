@@ -1552,6 +1552,9 @@ int TgLoggerd::start(void)
 		env("TG_STOP_USERS_SECS", "20").c_str(), nullptr, 10));
 	bounds.close = std::chrono::seconds(strtol(
 		env("TG_STOP_CLOSE_SECS", "15").c_str(), nullptr, 10));
+	/* Background re-fetches stop at once (the loop thread pumps from
+	 * here on); live updates are handled until TDLib closes. */
+	tdlib_->beginStop();
 	const ShutdownReport rep = runShutdown(steps, bounds);
 	pr_info(l_, "Shutdown: TDLib users stopped in %lld ms%s; TDLib closed"
 		" in %lld ms%s; interactions and queues drained in %lld ms",

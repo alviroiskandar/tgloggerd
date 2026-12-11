@@ -583,6 +583,15 @@ public:
 	}
 
 	/*
+	 * The daemon is stopping: send no more background re-fetches
+	 * (relink, repair, poll and thumbnail passes, rechecks, full-info
+	 * refetches, the contact backfill), whose queues are dropped with
+	 * the process; live updates are still handled until close().
+	 * Called on the loop thread.
+	 */
+	void beginStop(void);
+
+	/*
 	 * Request a graceful shutdown of the TDLib client.
 	 */
 	void close(void);
