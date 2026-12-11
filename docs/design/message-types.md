@@ -784,8 +784,10 @@ the reply columns hold it.
 `interaction_info` (views, forwards, reply count, reaction totals)
 changes constantly on busy channels. The columns `view_count`,
 `forward_count`, `reply_count` and `reactions JSON` (added by migration
-000034) hold the latest totals. Every stored copy of a message sets
-them; a copy that reports none keeps the stored ones. `reactions` is an
+000034) hold the totals as last delivered, not the latest ones: they
+are not polled, and channel views can be far below Telegram's (below).
+Every stored copy of a message sets them; a copy that reports none
+keeps the stored ones. `reactions` is an
 array of `{emoji | custom_emoji_id | paid: true, count}`; `[]` means
 the reactions were all withdrawn, and NULL that the message never had
 any. Reactions that are Saved Messages tags are this account's own
@@ -811,9 +813,23 @@ Measured over 19.5 hours of those reports on the live account
 402 in a typical hour, 1368 in the busiest), for about 220 distinct
 messages an hour, and the 60-second interval turns them into about 5
 writes a minute (297 an hour). That is negligible next to the
-messages the daemon stores, so the default stays at 60 seconds: totals
-on the web are at most a minute old. Each write also moves the row's
-`updated_at`, which nothing reads for messages.
+messages the daemon stores, so the default stays at 60 seconds: an
+update that does reach the daemon is on the web within a minute. Each
+write also moves the row's `updated_at`, which nothing reads for
+messages.
+
+Most updates never reach it, though. The daemon opens no chat and calls
+no `viewMessages`, so TDLib polls nothing (views, reactions and fact
+checks are polled only for messages viewed in open chats), and in a
+chat that is not open TDLib unloads a message about a minute after its
+last access; a message reloaded from its database sends no interaction,
+fact-check or content update until it is read again. So the columns
+hold what arrived with the stored copy plus the updates that came while
+TDLib still held the message, and a later re-read's copy: "as last
+delivered". Channel post views and forwards are understated, reactions
+are what was pushed, and fact checks are mostly missing. A chat's last
+message, and a few others TDLib keeps loaded, go on receiving updates
+until a newer one arrives.
 
 Who reacted with what is available only through
 `getMessageAddedReactions` and only where the chat allows it; it is
@@ -1216,8 +1232,8 @@ The questions left open by the first draft were settled on 2026-11-18:
 1. Raw TDLib JSON is stored only for classes without a curated
    mapping, not for every message
    ([2026-11-18-msg-raw-json-unmapped-only](decisions/2026-11-18-msg-raw-json-unmapped-only.md)).
-2. Views, forwards, replies and reactions are stored as latest totals,
-   without history (section 4.7).
+2. Views, forwards, replies and reactions are stored as totals as last
+   delivered, updated in place, without history (section 4.7).
 3. Shared and replied stories are kept as references only; stories are
    not fetched or archived
    ([2026-11-18-msg-stories-reference-only](decisions/2026-11-18-msg-stories-reference-only.md)).
