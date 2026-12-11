@@ -10,7 +10,10 @@
 # accounts keep whatever they were first initialized with.
 #
 # Only grants that need no logger table are given here; the table-level ones
-# follow the daemon's migrations (docker/mysql/web-grants.sql, run.sh).
+# follow the daemon's migrations (docker/mysql/web-grants.sql, run.sh),
+# which the daemon applies as the logger's user (MYSQL_USER). So that user
+# gets GRANT OPTION on its own database (where it already holds ALL), and
+# the table in the web's database that records that step.
 #
 # TG_DB_CLIENT_HOST (env/settings.env, default '%') is the host the accounts
 # accept logins from. The web's users are created with it, and when it is
@@ -74,6 +77,18 @@ if [ "${TG_DB_CLIENT_HOST:-%}" != % ]; then
 	done
 fi
 
+# The logger's user, after its move to TG_DB_CLIENT_HOST above. GRANT
+# OPTION on the same database pattern the image granted ALL on, and not on
+# *.*: it lets the daemon grant on its own tables and nothing else.
+# web_grants_version is where run.sh records the grants step; a table-level
+# grant that includes CREATE may name a table that does not exist yet.
+logger_grants=
+if [ -n "${MYSQL_USER:-}" ]; then
+	logger_user=$(lit "$MYSQL_USER")
+	logger_grants="GRANT GRANT OPTION ON ${logger_grant_db}.* TO ${logger_user}@${host};
+GRANT ALL PRIVILEGES ON ${app_db}.web_grants_version TO ${logger_user}@${host};"
+fi
+
 # The root password reaches the client through its environment, not its
 # command line, where any process in the container could read it.
 MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --protocol=socket -uroot <<SQL
@@ -95,5 +110,6 @@ CREATE USER IF NOT EXISTS ${app_user}@${host} IDENTIFIED BY ${app_pass};
 GRANT ALL PRIVILEGES ON ${app_grant_db}.* TO ${app_user}@${host};
 
 ${moves}
+${logger_grants}
 FLUSH PRIVILEGES;
 SQL

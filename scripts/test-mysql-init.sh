@@ -6,7 +6,8 @@
 # `$` and SQL must create exactly the users and databases they name, and
 # sign in with exactly the passwords given. Database names hold an
 # underscore, which a grant reads as a LIKE wildcard unless escaped: the
-# grants must reach exactly the databases named, not lookalikes.
+# grants must reach exactly the databases named, not lookalikes. The
+# logger's user may grant on its own database, and nowhere else.
 #
 # The server runs with no network and no volume, under a name of its own,
 # and is removed when the test ends, so a deployment is never touched.
@@ -105,6 +106,32 @@ grep -qE 'ERROR (1044|1142)' <<<"$out" ||
 	fail "the read-only user's lookalike SELECT failed for another reason: $out"
 echo "OK: the init hook quotes every value and escapes grant wildcards"
 
+# The logger's user applies docker/mysql/web-grants.sql (run.sh), so it
+# holds GRANT OPTION on its own database, and only there: not globally,
+# and not on a lookalike or the web's database, where it may only keep
+# the table that records the grants step.
+lg() { q tgloggerd test-logger "$1"; }
+grants=$(lg 'SHOW GRANTS')
+grep -qF 'GRANT ALL PRIVILEGES ON `tg\_logger`.* TO `tgloggerd`@`%` WITH GRANT OPTION' <<<"$grants" ||
+	fail "the logger's user lacks GRANT OPTION on its database: $grants"
+grep -F 'ON *.*' <<<"$grants" | grep -q 'GRANT OPTION' &&
+	fail "the logger's user has GRANT OPTION on *.*: $grants"
+[ "$(q root test-root "SELECT Grant_priv FROM mysql.user WHERE user = 'tgloggerd'")" = N ] ||
+	fail "the logger's user has the global grant privilege"
+lg 'CREATE TABLE `tg_logger`.t (i INT); GRANT SELECT ON `tg_logger`.t TO '"'web''ro'"'@'"'%'" ||
+	fail "the logger's user cannot grant on a table of its database"
+out=$(lg 'GRANT SELECT ON `tgxlogger`.t TO '"'web''ro'"'@'"'%'" 2>&1) &&
+	fail "the logger's user granted on a lookalike database"
+grep -qE 'ERROR (1044|1142)' <<<"$out" ||
+	fail "the logger's lookalike GRANT failed for another reason: $out"
+lg 'CREATE TABLE `tg``web_db`.web_grants_version (version BIGINT); DROP TABLE `tg``web_db`.web_grants_version' ||
+	fail "the logger's user cannot keep web_grants_version in the web's database"
+out=$(lg 'CREATE TABLE `tg``web_db`.other (i INT)' 2>&1) &&
+	fail "the logger's user creates any table in the web's database"
+grep -qE 'ERROR (1044|1142)' <<<"$out" ||
+	fail "the logger's CREATE TABLE in the web's database failed for another reason: $out"
+echo "OK: the logger's user may grant on its own database only"
+
 # TG_DB_CLIENT_HOST: the web's users are created with it, and the image's
 # root@'%' and MYSQL_USER@'%' move to it, and no account is left with '%'
 # (MySQL turns a client away at its host check unless some account's host
@@ -133,4 +160,10 @@ q "$ro_user" "$(val WEB_DB_RO_PASSWORD)" 'SHOW GRANTS' | grep -qF 'GRANT SELECT 
 	fail "the logger's user does not sign in from TG_DB_CLIENT_HOST"
 q tgloggerd test-logger 'SHOW GRANTS' | grep -qE 'ON `tg\\?_logger`\.\*' ||
 	fail "the logger's user lost its database with TG_DB_CLIENT_HOST"
+q tgloggerd test-logger 'SHOW GRANTS' |
+	grep -qF 'ON `tg\_logger`.* TO `tgloggerd`@`127.0.0.0/255.255.255.0` WITH GRANT OPTION' ||
+	fail "the logger's user lacks GRANT OPTION with TG_DB_CLIENT_HOST"
+q tgloggerd test-logger 'SHOW GRANTS' |
+	grep -qF 'ON `tg``web_db`.`web_grants_version` TO `tgloggerd`@`127.0.0.0/255.255.255.0`' ||
+	fail "the logger's user lacks web_grants_version with TG_DB_CLIENT_HOST"
 echo "OK: TG_DB_CLIENT_HOST limits every account to the host given"
