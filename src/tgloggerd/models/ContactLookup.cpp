@@ -89,12 +89,13 @@ void DB::recordOwnNameLookup(int64_t user_id, const models::Name &own)
 		models::Name stored{ old[0][0].value_or(""),
 				     old[0][1].value_or("") };
 		bool known = old[0][2].value_or("1") != "0";
+		/* A history row holds the name from its time on: the own
+		 * name just looked up. */
 		if (!known || stored != own) {
-			const models::Name &h = known ? stored : own;
 			tx.insert("INSERT INTO telegram_user_hist_name"
 				  " (user_id, first_name, last_name)"
 				  " VALUES (?, ?, ?)",
-				  { user_id, h.first, h.second });
+				  { user_id, own.first, own.second });
 		}
 		tx.execute("UPDATE telegram_users SET first_name = ?,"
 			   " last_name = ?, own_name_known = 1,"

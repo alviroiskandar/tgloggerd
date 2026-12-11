@@ -57,17 +57,15 @@ UserNamePlan planUserName(const StoredUserName *old,
 
 	if (!now.is_contact) {
 		/*
-		 * The reported name is the user's own. As before the contact
-		 * split: on a change, the old own name goes into the history.
-		 * An own name seen for the first time (it was a contact all
-		 * along) is recorded as the initial one, like a new user's.
+		 * The reported name is the user's own. A history row holds
+		 * the name from its time on, so a change records the new own
+		 * name, and an own name seen for the first time (it was a
+		 * contact all along) is recorded like a new user's.
 		 */
 		p.name = now.name;
 		p.own_name_known = true;
-		if (!old->own_name_known)
+		if (!old->own_name_known || old->name != now.name)
 			p.hist.push_back(now.name);
-		else if (old->name != now.name)
-			p.hist.push_back(old->name);
 		return p;
 	}
 
