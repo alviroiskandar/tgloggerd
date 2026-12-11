@@ -576,6 +576,12 @@ columns once, and each entry in `rows` is a **positional array aligned to
     next ten minutes, while it runs once in the background with a longer limit.
     Once that is done, `total` is its answer (`total_exact` `true`), up to ten
     minutes old and counted again in the background when older.
+  - A count known to be slow is not tried within requests at all: the
+    unfiltered `files` total of an admin with hidden groups (it reads every
+    group message that carries a file) answers the estimate from the first
+    request while it runs in the background. Once that is done, `total` is
+    its answer (`total_exact` `true`), up to an hour old and counted again in
+    the background when older.
   - With no conditions, the estimate is the storage engine's row estimate for
     the table (InnoDB's `table_rows`, which can be off by a fair margin).
     `group_messages` without conditions is counted by the visible groups'

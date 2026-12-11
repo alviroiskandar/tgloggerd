@@ -339,12 +339,14 @@ func TestCountCacheMySQLTimeout(t *testing.T) {
 }
 
 // A list whose count times out answers an estimate at once afterwards,
-// and the exact total once the background count is done.
+// and the exact total once the background count is done. A member's
+// files count is not known to be slow, so it is tried within the
+// request first.
 func TestSearchCountDeferred(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t, testdb.Logger, "sample").DB
-	sc := scope.For(scope.Viewer{ID: 3, Role: scope.Admin, HidePrivate: true,
-		HideGroups: []int64{-1009999999999}})
+	sc := scope.For(scope.Viewer{ID: 5, Role: scope.Member,
+		GrantedGroups: []int64{-1001000000002, -1001000000003}})
 	req := SearchRequest{Internal: true, Limit: 1}
 	bg := context.Background()
 	want, err := Search(bg, db, sc, Files, req)
@@ -394,5 +396,168 @@ func TestSearchCountDeferred(t *testing.T) {
 	defer mu.Unlock()
 	if inline != 1 {
 		t.Errorf("%d inline counts, want 1", inline)
+	}
+}
+
+// An admin with hidden groups has a files total known to be slow: the
+// first request does not wait for it but answers the estimate while
+// the count runs in the background, and its answer is then kept for
+// an hour or more, so later requests neither count nor wait.
+func TestSearchCountKnownSlow(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t, testdb.Logger, "sample").DB
+	sc := scope.For(scope.Viewer{ID: 3, Role: scope.Admin, HidePrivate: true,
+		HideGroups: []int64{-1009999999999}})
+	req := SearchRequest{Internal: true, Limit: 1}
+	bg := context.Background()
+	want, err := Search(bg, db, sc, Files, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !want.TotalExact || want.Total < 2 {
+		t.Fatalf("uncached total %d (exact %v), want an exact total above one page",
+			want.Total, want.TotalExact)
+	}
+
+	c := NewCountCache(time.Minute)
+	var mu sync.Mutex
+	inline, background := 0, 0
+	release := make(chan struct{})
+	c.query = func(ctx context.Context, db *sql.DB, q string, args ...any) (int64, error) {
+		if strings.Contains(q, "MAX_EXECUTION_TIME(3000)") {
+			mu.Lock()
+			inline++
+			mu.Unlock()
+			return queryInt(ctx, db, q, args...)
+		}
+		mu.Lock()
+		background++
+		mu.Unlock()
+		<-release
+		return queryInt(ctx, db, q, args...)
+	}
+	calls := func() (int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return inline, background
+	}
+	ctx := WithCountCache(bg, c)
+	for i := range 2 {
+		res, err := Search(ctx, db, sc, Files, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.TotalExact || res.Total != 2 {
+			t.Errorf("request %d: total %d (exact %v), want the estimate 2",
+				i, res.Total, res.TotalExact)
+		}
+	}
+	if in, _ := calls(); in != 0 {
+		t.Errorf("%d counts within the requests, want none", in)
+	}
+	close(release)
+	c.wg.Wait()
+	for i := range 2 {
+		res, err := Search(ctx, db, sc, Files, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.TotalExact || res.Total != want.Total {
+			t.Errorf("request %d after the background count: total %d (exact %v), want %d exact",
+				i, res.Total, res.TotalExact, want.Total)
+		}
+	}
+	c.wg.Wait()
+	if in, bgc := calls(); in != 0 || bgc != 1 {
+		t.Errorf("%d inline and %d background counts, want 0 and 1", in, bgc)
+	}
+	c.mu.Lock()
+	for k, e := range c.m {
+		if e.slow && e.keep < time.Hour {
+			t.Errorf("slow count kept for %v, want an hour or more: %q", e.keep, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
+// Viewers who see every group keep their files total counted within
+// the request: only a scope whose count is known to be slow is
+// deferred.
+func TestSearchCountNotKnownSlow(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t, testdb.Logger, "sample").DB
+	req := SearchRequest{Internal: true, Limit: 1}
+	for _, v := range []scope.Viewer{
+		{ID: 2, Role: scope.Admin},
+		{ID: 3, Role: scope.Admin, HidePrivate: true},
+		{ID: 5, Role: scope.Member, GrantedGroups: []int64{-1001000000002, -1001000000003}},
+	} {
+		sc := scope.For(v)
+		c := NewCountCache(time.Minute)
+		ctx := WithCountCache(context.Background(), c)
+		res, err := Search(ctx, db, sc, Files, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.TotalExact {
+			t.Errorf("%v: total %d not exact on the first request", sc, res.Total)
+		}
+		c.wg.Wait()
+	}
+}
+
+// A count known to be slow never runs within the request: it answers
+// errCountDeferred until its background count is done, whose answer is
+// kept for knownSlowTTL; a failed background count defers it for
+// slowTTL only, so it is tried again sooner.
+func TestCountCacheKnownSlow(t *testing.T) {
+	t.Parallel()
+	c := NewCountCache(time.Minute)
+	c.slowTTL, c.knownSlowTTL = 200*time.Millisecond, time.Hour
+	sc := newSlowCounts(4242, false)
+	c.query = sc.query
+	ctx := WithCountCache(context.Background(), c)
+	for range 3 {
+		if _, err := countSlowInt(ctx, nil, slowCountSQL, 9); err != errCountDeferred {
+			t.Fatalf("known slow count: %v, want errCountDeferred", err)
+		}
+	}
+	close(sc.release)
+	c.wg.Wait()
+	time.Sleep(250 * time.Millisecond) // past slowTTL, within knownSlowTTL
+	for range 3 {
+		if n, err := countSlowInt(ctx, nil, slowCountSQL, 9); err != nil || n != 4242 {
+			t.Errorf("after the background count: %d, %v; want 4242", n, err)
+		}
+	}
+	c.wg.Wait()
+	if in, bg := sc.calls(); in != 0 || bg != 1 {
+		t.Errorf("%d inline and %d background counts, want 0 and 1", in, bg)
+	}
+
+	// A failing background count is deferred for slowTTL only.
+	f := NewCountCache(time.Minute)
+	f.slowTTL, f.knownSlowTTL = 200*time.Millisecond, time.Hour
+	fc := newSlowCounts(0, true)
+	close(fc.release)
+	f.query = fc.query
+	fctx := WithCountCache(context.Background(), f)
+	if _, err := countSlowInt(fctx, nil, slowCountSQL, 9); err != errCountDeferred {
+		t.Fatalf("known slow count: %v", err)
+	}
+	f.wg.Wait()
+	time.Sleep(250 * time.Millisecond)
+	if _, err := countSlowInt(fctx, nil, slowCountSQL, 9); err != errCountDeferred {
+		t.Errorf("after a failed background count: %v", err)
+	}
+	f.wg.Wait()
+	if in, bg := fc.calls(); in != 0 || bg != 2 {
+		t.Errorf("%d inline and %d background counts, want 0 and 2", in, bg)
+	}
+
+	// Without a cache it is counted as any other.
+	n, err := countSlowInt(context.Background(), testdb.New(t, testdb.Logger).DB, countGroups)
+	if err != nil || n != 0 {
+		t.Errorf("uncached: %d, %v; want 0", n, err)
 	}
 }

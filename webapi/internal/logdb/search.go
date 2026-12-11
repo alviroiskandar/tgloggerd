@@ -519,6 +519,7 @@ type built struct {
 	sort, order       string
 	limit, offset     int
 	filtered          bool // a WHERE at all, scope included
+	slowCount         bool // countSQL is known to be slow (Entity.filterCountSlow)
 	fulltext          bool // a MATCH ... AGAINST in the WHERE
 }
 
@@ -931,6 +932,7 @@ func (e *Entity) build(sc scope.Scope, req SearchRequest) (*built, error) {
 	} else if n == 0 && scopeCond != "" && e.filterCount != nil {
 		q, a := e.filterCount(sc)
 		b.countSQL, b.count = hint+"COUNT(*) AS n FROM ("+q+") ids", append([]any{}, a...)
+		b.slowCount = e.filterCountSlow != nil && e.filterCountSlow(sc)
 	}
 	sel := e.sel
 	if req.Internal && e.pageSel != "" {
@@ -1101,7 +1103,13 @@ func searchSQL(ctx context.Context, db *sql.DB, sc scope.Scope, e *Entity, req S
 
 	// The count only feeds the pager, so it never fails the request:
 	// when it fails or runs out of time, the total is estimated below.
-	if n, err := countInt(ctx, db, b.countSQL, b.countArgs()...); err == nil {
+	// One known to be slow is left to the count cache's background
+	// from the first request, which then estimates without waiting.
+	count := countInt
+	if b.slowCount {
+		count = countSlowInt
+	}
+	if n, err := count(ctx, db, b.countSQL, b.countArgs()...); err == nil {
 		res.Total, res.TotalExact = n, true
 	} else if ctx.Err() != nil {
 		return nil, ctx.Err()

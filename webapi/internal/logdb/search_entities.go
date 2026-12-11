@@ -57,6 +57,11 @@ type Entity struct {
 	// condition under a scope that has one, which would otherwise
 	// test filter on every row. nil counts through the WHERE.
 	filterCount func(sc scope.Scope) (string, []any)
+	// filterCountSlow is whether filterCount is known to run longer
+	// than a request can wait for it under the scope: such a count is
+	// left to the count cache's background (countSlowInt). nil is
+	// never.
+	filterCountSlow func(sc scope.Scope) bool
 	// full is whether the scope sees the rows in full; nil is always.
 	// Otherwise only the fields and columns in limited are there.
 	full    func(sc scope.Scope) bool
@@ -524,8 +529,9 @@ var Files = &Entity{
 		{"tg_file_id", "Telegram file ID", "fileid", ""},
 		{"sha256", "SHA-256", "hash", ""},
 	},
-	filter:      filesFilter,
-	filterCount: filesFilterCount,
+	filter:          filesFilter,
+	filterCount:     filesFilterCount,
+	filterCountSlow: filesFilterCountSlow,
 	cells: func(_ scope.Scope, r Row) map[string]any {
 		return map[string]any{
 			"thumb":       photoID(r.Uint("id")),
@@ -583,6 +589,18 @@ func filesFilterCount(sc scope.Scope) (string, []any) {
 	}
 	rc, ra := fileRoleCount(sc, nil)
 	return q + " UNION " + rc, append(a, ra...)
+}
+
+// filesFilterCountSlow is whether filesFilterCount is known to be slow
+// under the scope: for an admin with hidden groups. Its NOT IN list
+// leaves no index holding both the message's file and its chat, so it
+// reads every group message that carries a file and de-duplicates
+// their file ids, far beyond the statement time limit on a large
+// archive. A member's IN list reads its groups' messages through the
+// chat index, in proportion to its groups, and a scope that sees every
+// group reads the file index alone: those are counted as any other.
+func filesFilterCountSlow(sc scope.Scope) bool {
+	return sc.Role() == scope.Admin && !sc.SeesAllGroups()
 }
 
 // FileRoles are the roles a file can play in a message beside being its

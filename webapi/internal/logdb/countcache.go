@@ -44,6 +44,13 @@ import (
 // The totals it gives are at most TTL old, or slowTTL plus the time
 // a background count takes for a slow one, which the pages can afford:
 // they are counts of an archive that grows by the second anyway.
+//
+// A count its caller knows to be slow (countSlowInt) does not wait for
+// its first time-out: the first request already answers
+// errCountDeferred and starts the background count, and its answer is
+// kept for knownSlowTTL, longer than slowTTL. Such a count reads far
+// more rows than its answer moves in an hour, so a longer lifetime
+// costs little accuracy and saves most of the background scans.
 type CountCache struct {
 	ttl time.Duration
 	max int
@@ -51,6 +58,9 @@ type CountCache struct {
 	// long a background count's answer is kept; slowLimit is the
 	// background count's statement time limit.
 	slowTTL, slowLimit time.Duration
+	// knownSlowTTL is how long a background count's answer is kept
+	// for a count its caller knows to be slow (countSlowInt).
+	knownSlowTTL time.Duration
 	// query runs one count: queryInt, but for the tests.
 	query func(ctx context.Context, db *sql.DB, q string, args ...any) (int64, error)
 
@@ -72,6 +82,9 @@ type countEntry struct {
 	// once a background count is under way for an expired slow entry.
 	slow       bool
 	refreshing bool
+	// known marks a count its caller knows to be slow: its
+	// background answers are kept for knownSlowTTL.
+	known bool
 }
 
 // errCountDeferred answers a count known to be slow while it has no
@@ -87,6 +100,9 @@ const (
 	// countSlowTTL is how long a timed-out count is answered by
 	// estimate and a background count's answer is kept.
 	countSlowTTL = 10 * time.Minute
+	// countKnownSlowTTL is how long a background count's answer is
+	// kept for a count known to be slow before it runs (countSlowInt).
+	countKnownSlowTTL = time.Hour
 	// countSlowLimit is a background count's statement time limit.
 	countSlowLimit = 60 * time.Second
 	// countBackgroundMax is how many background counts run at once:
@@ -102,7 +118,7 @@ func NewCountCache(ttl time.Duration) *CountCache {
 		return nil
 	}
 	return &CountCache{ttl: ttl, max: countCacheMax, slowTTL: countSlowTTL,
-		slowLimit: countSlowLimit, query: queryInt,
+		slowLimit: countSlowLimit, knownSlowTTL: countKnownSlowTTL, query: queryInt,
 		bg: make(chan struct{}, countBackgroundMax), m: map[string]*countEntry{}}
 }
 
@@ -123,7 +139,19 @@ func countInt(ctx context.Context, db *sql.DB, q string, args ...any) (int64, er
 	if c == nil {
 		return queryInt(ctx, db, q, args...)
 	}
-	return c.get(ctx, db, q, args)
+	return c.get(ctx, db, q, args, false)
+}
+
+// countSlowInt is countInt for a count known to be slow: with a count
+// cache, it never runs within the request, which gets
+// errCountDeferred until a background count has answered; without one,
+// it runs as countInt does.
+func countSlowInt(ctx context.Context, db *sql.DB, q string, args ...any) (int64, error) {
+	c, _ := ctx.Value(countCacheKey{}).(*CountCache)
+	if c == nil {
+		return queryInt(ctx, db, q, args...)
+	}
+	return c.get(ctx, db, q, args, true)
 }
 
 func queryInt(ctx context.Context, db *sql.DB, q string, args ...any) (int64, error) {
@@ -132,7 +160,7 @@ func queryInt(ctx context.Context, db *sql.DB, q string, args ...any) (int64, er
 	return n.Int64, err
 }
 
-func (c *CountCache) get(ctx context.Context, db *sql.DB, q string, args []any) (int64, error) {
+func (c *CountCache) get(ctx context.Context, db *sql.DB, q string, args []any, known bool) (int64, error) {
 	if len(args) == 0 {
 		args = nil // one key with or without an empty list
 	}
@@ -177,6 +205,16 @@ func (c *CountCache) get(ctx context.Context, db *sql.DB, q string, args []any) 
 	if len(c.m) >= c.max {
 		c.prune(now)
 	}
+	if known {
+		// Deferred from the start, as a count that ran out of time.
+		e := &countEntry{done: make(chan struct{}), at: now, keep: c.slowTTL,
+			err: errCountDeferred, slow: true, known: true}
+		close(e.done)
+		c.m[key] = e
+		c.background(key, e, db, q, args)
+		c.mu.Unlock()
+		return 0, errCountDeferred
+	}
 	e := &countEntry{done: make(chan struct{}), keep: c.ttl}
 	c.m[key] = e
 	c.mu.Unlock()
@@ -203,7 +241,8 @@ var hintLimit = regexp.MustCompile(`MAX_EXECUTION_TIME\([0-9]+\)`)
 
 // background counts q for the slow entry old, which stays the key's
 // answer until the count is done: then the count's answer replaces it,
-// or a deferral when the count fails too, both kept for slowTTL. It
+// kept for slowTTL (knownSlowTTL for a count known to be slow), or a
+// deferral kept for slowTTL when the count fails too. It
 // does not block: the count waits for a free background slot in its
 // own goroutine. c.mu is held.
 func (c *CountCache) background(key string, old *countEntry, db *sql.DB, q string, args []any) {
@@ -218,9 +257,11 @@ func (c *CountCache) background(key string, old *countEntry, db *sql.DB, q strin
 		n, err := c.query(ctx, db, hintLimit.ReplaceAllLiteralString(q, limit), args...)
 
 		e := &countEntry{done: make(chan struct{}), at: time.Now(), keep: c.slowTTL,
-			n: n, slow: true}
+			n: n, slow: true, known: old.known}
 		if err != nil {
 			e.n, e.err = 0, errCountDeferred
+		} else if e.known {
+			e.keep = c.knownSlowTTL
 		}
 		close(e.done)
 		c.mu.Lock()
