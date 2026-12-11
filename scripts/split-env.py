@@ -47,13 +47,13 @@ SECRETS = {
 # Read by docker-compose.yml itself (interpolation), not by a service.
 COMPOSE = ["TG_UID", "TG_GID", "RENDER_WORKERS"]
 
-# The env files each service gets, in docker-compose.yml's order. The
-# daemon needs the MySQL root password for the web table grants it
-# applies after its migrations (run.sh, apply_web_grants); mysql needs
-# the web passwords for its first-initialization hook.
+# The env files each service gets, in docker-compose.yml's order. Only
+# mysql gets the root password: the daemon applies the web table grants
+# as the logger's user (run.sh, apply_web_grants). mysql needs the web
+# passwords for its first-initialization hook.
 SERVICES = {
     "mysql": ["settings", "mysql-root", "mysql-init", "web-db-ro", "web-db-app"],
-    "tgloggerd": ["settings", "mysql-root", "logger-db", "app-key", "telegram-api"],
+    "tgloggerd": ["settings", "logger-db", "app-key", "telegram-api"],
     "web": ["settings", "web-db-ro", "web-db-app", "app-key"],
     "discordd": ["settings", "logger-db", "telegram-api"],
     "webapi": ["settings", "web-db-ro", "web-db-app", "app-key", "smtp"],
@@ -65,7 +65,7 @@ SECRET_NAME = re.compile(r"(PASSWORD|SECRET|TOKEN|_KEY|_HASH)$")
 
 INTRO = {
     "settings": "Every setting that is not a secret. Every service gets this file.",
-    "mysql-root": "The MySQL root password: the mysql service, and the daemon for the\n# web table grants it applies after its migrations (run.sh).",
+    "mysql-root": "The MySQL root password: the mysql service only.",
     "mysql-init": "The daemon's database and user, created by the mysql image on its\n# first start (and only then).",
     "logger-db": "The daemon's database password: tgloggerd and discordd.",
     "web-db-ro": "The web's read-only database password: web, webapi, and mysql's\n# first-initialization hook.",

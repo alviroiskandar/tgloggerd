@@ -128,7 +128,6 @@ services:
     stop_grace_period: 30m
     env_file:
       - env/settings.env
-      - env/mysql-root.env
       - env/logger-db.env
       - env/app-key.env
       - env/telegram-api.env

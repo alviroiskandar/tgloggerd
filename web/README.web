@@ -85,16 +85,30 @@ INSERT/DELETE only on telegram_public_groups). Those grants cannot be given at
 initialization: the tables do not exist until the daemon's migrations create
 them, and MySQL refuses a table-level GRANT on a missing table. So the daemon
 container applies docker/mysql/web-grants.sql after its migrations on every
-start, as MySQL root with MYSQL_ROOT_PASSWORD from env/mysql-root.env over TCP
-(root@'%' as the image creates it, or root@TG_DB_CLIENT_HOST when that
-setting limits the accounts to the compose network). GRANT only adds
-privileges, so later starts change nothing; migrate records the step in the
-web_grants_version table of the web database. If it fails (a root password in
-env/mysql-root.env that no
-longer matches, root limited to localhost by MYSQL_ROOT_HOST), the daemon
+start, as the logger's user (TG_DB_USER, the one its migrations use). That
+user holds GRANT OPTION on the logger's database, where it already has ALL,
+and ALL on web_grants_version in the web database, where migrate records the
+step; docker/mysql/init gives it both when the data directory is
+initialized. GRANT only adds privileges, so later starts change nothing. If
+the step fails (a "command denied" in the daemon's log, as on a data
+directory initialized before the logger's user got these grants), the daemon
 still starts and logs a warning, and those pages fail with "command denied"
 until the grants are applied. A new logger table the web writes to gets its
 GRANT in web-grants.sql, in the same change as the migration that creates it.
+
+A data directory initialized before the logger's user got these grants needs
+them once, as MySQL root, before deploying a run.sh that applies the grants
+as that user (here for MYSQL_DATABASE and MYSQL_USER tgloggerd,
+WEB_DB_APP_NAME tgloggerd_web and TG_DB_CLIENT_HOST '%'; use the host the
+accounts exist with):
+
+    docker compose exec mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot'
+
+    GRANT GRANT OPTION ON `tgloggerd`.* TO 'tgloggerd'@'%';
+    GRANT ALL PRIVILEGES ON `tgloggerd_web`.`web_grants_version` TO 'tgloggerd'@'%';
+
+The first must name the database as the logger's ALL grant names it (SHOW
+GRANTS FOR 'tgloggerd'@'%'): the image escapes an underscore in it as `\_`.
 
 # First administrator
 

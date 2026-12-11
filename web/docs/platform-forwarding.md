@@ -465,9 +465,10 @@ GRANT INSERT, UPDATE, DELETE ON `tgloggerd`.discord_bots TO 'web_ro'@'%';
 FLUSH PRIVILEGES;
 ```
 
-`run.sh` applies them as root from `docker/mysql/web-grants.sql` after every
-`migrate up` of the daemon, so a deployment that applies migration `000040` gets
-the `discord_bots` grant with it. Until a grant is in place the page lists
+`run.sh` applies them from `docker/mysql/web-grants.sql` as the logger's user,
+which holds GRANT OPTION on its own database, after every `migrate up` of the
+daemon, so a deployment that applies migration `000040` gets the `discord_bots`
+grant with it. Until a grant is in place the page lists
 routes but every save and delete fails.
 
 ## Propagation
