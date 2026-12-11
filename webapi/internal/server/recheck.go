@@ -24,6 +24,11 @@ import (
 // POST /v1/chats/{id}/recheck); what it finds arrives as the usual live
 // events, so an open page updates by itself.
 //
+// In a chat the account is not a member of, a recheck mostly reads
+// TDLib's own frozen copy of the chat: it finds nothing posted after
+// that copy, and no deletion or edit in a stretch the copy holds
+// (docs/internal-api.md, "What getChatHistory can and cannot see").
+//
 // The ask runs in the background, never in the answer's path, and its
 // outcome is only logged at debug. Every ask costs the account
 // Telegram requests, so this side limits them before the daemon's own
