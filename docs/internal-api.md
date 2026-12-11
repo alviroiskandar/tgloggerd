@@ -717,6 +717,18 @@ of; a message deleted on Telegram is caught only when TDLib's answer
 leaves it out, so deletions are concluded only from what TDLib returns,
 never from what the database alone holds.
 
+That makes a recheck of a chat the account is not a member of mostly a
+read of TDLib's snapshot. Telegram pushes nothing for such a chat and
+the daemon never opens it, so TDLib's copy is frozen at what it got when
+it first saw the chat (or fetched since, incidentally). TDLib answers
+from that copy wherever it holds the stretch and never checks it against
+the server: the newest stretch is never read from Telegram once TDLib
+knows a last message, and a chat whose full history TDLib holds is
+answered locally only. So in such a chat a recheck finds nothing posted
+after that snapshot, and no deletion or edit in a stretch TDLib holds;
+it is current only in stretches TDLib does not hold. Member chats stay
+current through updates, and a recheck there catches what a gap missed.
+
 Pacing: rechecks share the Telegram budget of the media relink and the
 old-row repair (10 requests a second together), after the relink and
 before the repair, at most 2 a second and 2 awaiting their answer. A

@@ -8,7 +8,9 @@ under design/decisions/ and the Go and React work follows.
 ## 1. The question
 
 A recheck (webapi/internal/server/recheck.go) fills missing messages
-and flags deletions in the stretch a viewer is reading, and its
+and flags deletions in the stretch a viewer is reading (in a chat the
+account is not a member of, only where TDLib does not hold the stretch;
+docs/internal-api.md, POST /v1/chats/{chat_id}/recheck), and its
 results arrive as the usual live events. Two kinds of chat window do
 not receive them today:
 
