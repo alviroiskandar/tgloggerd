@@ -36,9 +36,13 @@ The *.env files are git-ignored; the *.env.example files are their
 templates, with every variable documented.
 
 The repository itself is mounted into the daemon and web containers at
-/workspace, so these files can be read from inside any of them: the
-split keeps secrets out of the containers' environments, not out of
-their file systems.
+/workspace, but this directory is not: each of them gets an empty
+tmpfs over /workspace/env instead (docker-compose.yml, x-mask-env).
+Compose reads these files on the host, and nothing inside the
+containers reads them, so a service holds its own secrets in its
+environment and cannot read the others' from its file system. A
+script that runs inside one of those containers must therefore take
+its settings from the environment, never from a file here.
 
 Setting up
 ----------

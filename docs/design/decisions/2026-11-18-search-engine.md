@@ -20,8 +20,11 @@ Settled for the first version:
 - The image is opensearchproject/opensearch:3.8.0, pinned by digest;
   single node, a 2 GB heap in a container of about 4 GB, the index
   under data/opensearch.
-- Its security plugin is off: it runs on the compose network only,
-  with no published port and no route through nginx.
+- Its security plugin is off: only the webapi service reaches it, on
+  a compose network of their own whose bridge has no address on the
+  host, with no published port and no route through nginx. (At first
+  it was on the shared compose network, whose bridge has an address on
+  the host, so host processes and other bridges could reach it too.)
 - It indexes the group and private messages' text (captions
   included); bios and descriptions come later.
 - Without its configuration nothing changes.

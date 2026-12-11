@@ -477,7 +477,10 @@ everything that checks their paths must use it:
 - webapi (`media.TDLibDir`) and the web (`tdlibDir()` in
   web/src/media/Fetch.cpp) read `TG_TDLIB_FILES_DIR` from the shared
   settings, resolved the same way, and fall back to
-  `<TG_DATA_DIR>/tdlib` when it is empty.
+  `<TG_DATA_DIR>/tdlib` when it is empty. In the compose deployment
+  they do not see that directory (only the daemon mounts `/tgdb`, and
+  `data/users` is masked in every service), so there the setting must
+  be set, outside `data/users`.
 
 TDLib's boot purge (`optimizeStorage`, `TG_PRUNE_TDLIB_ON_START`)
 finds the directory itself and needs nothing.

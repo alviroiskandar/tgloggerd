@@ -27,6 +27,37 @@ x-build: &build
   # via TG_UID / TG_GID in .env (e.g. set them to `id -u` / `id -g`).
   user: "${TG_UID:-1000}:${TG_GID:-1000}"
 
+# The services built from the checkout mount all of it at /workspace, and
+# with it env/, which holds every secret. Compose reads the env_file
+# entries on the host and passes each service only its own, and nothing
+# in the containers reads env/ (run.sh, the daemons, the web services),
+# so each of them gets an empty tmpfs over it instead: a file-read bug in
+# one of them cannot reach the others' secrets. The tmpfs belongs to root
+# and the services run as TG_UID, so nothing can be written into it
+# either. The mode is explicit because the mount otherwise copies the
+# covered directory's; and only a path that exists in every checkout
+# (env/ holds its README) may be masked, as Docker would create a missing
+# one on the host, owned by root.
+x-mask-env: &mask-env
+  type: tmpfs
+  target: /workspace/env
+  tmpfs:
+    size: 65536
+    mode: 0o755
+# data/users holds TDLib sessions: discordd's bots' under discordd/, and
+# in a checkout from before the daemon's database moved to /tgdb, the
+# daemon's too. A session there can be copied and used from anywhere, so
+# the same mask hides it: the daemon reaches its own through /tgdb
+# (TG_DATA_DIR), the web services serve TDLib's partial files from
+# TG_TDLIB_FILES_DIR, which must not be under data/users, and discordd
+# gets its own directory back on top of the mask.
+x-mask-users: &mask-users
+  type: tmpfs
+  target: /workspace/data/users
+  tmpfs:
+    size: 65536
+    mode: 0o755
+
 services:
   mysql:
     image: mysql:9.7.4.1@sha256:c9a3824e69ce61f18b2573ec26639904bd83e772e922439523729983d0d12330
@@ -102,13 +133,18 @@ services:
       - env/app-key.env
       - env/telegram-api.env
     # The repository is both the build context and the runtime tree: source,
-    # the persisted build/ output, the TDLib session under data/users, and the
-    # files downloaded under data/storage.
+    # the persisted build/ output, and the files downloaded under
+    # data/storage. TDLib's session is under /tgdb (TG_DATA_DIR), since
+    # data/users is masked (x-mask-users).
     volumes:
       - .:/workspace
-      # TG_TDLIB_DB_DIR (in .env) can put TDLib's database on a volume of
-      # its own, mounted here; point TG_DATA_DIR at /tgdb to use it. Its
-      # downloaded files stay where TG_TDLIB_FILES_DIR says.
+      - *mask-env
+      - *mask-users
+      # TDLib's database: TG_DATA_DIR must be under /tgdb, which is
+      # data/users (so /tgdb/main is data/users/main) unless
+      # TG_TDLIB_DB_DIR (in .env) puts it on a volume of its own; point
+      # TG_DATA_DIR at /tgdb then. Its downloaded files stay where
+      # TG_TDLIB_FILES_DIR says.
       - ${TG_TDLIB_DB_DIR:-./data/users}:/tgdb
       # TG_STORE_VOLUME_DIR (in .env) can put the file store and TDLib's
       # downloaded files on a volume of their own, mounted here as ONE
@@ -153,6 +189,8 @@ services:
       - env/app-key.env
     volumes:
       - .:/workspace
+      - *mask-env
+      - *mask-users
       # The file store's volume, as in the daemon (WEB_STORAGE_DIR,
       # TG_TDLIB_FILES_DIR).
       - ${TG_STORE_VOLUME_DIR:-./data/storage}:/tgstore
@@ -183,6 +221,17 @@ services:
       - env/telegram-api.env
     volumes:
       - .:/workspace
+      - *mask-env
+      - *mask-users
+      # The bots' sessions (DISCORDD_DATA_DIR, which must stay
+      # data/users/discordd), back on top of the mask. The directory is
+      # in every checkout; create_host_path off makes a missing one an
+      # error rather than a new directory owned by root.
+      - type: bind
+        source: ./data/users/discordd
+        target: /workspace/data/users/discordd
+        bind:
+          create_host_path: false
     networks:
       tgnet:
         ipv4_address: 10.0.88.6
@@ -204,13 +253,16 @@ services:
       - env/smtp.env
     volumes:
       - .:/workspace
+      - *mask-env
+      - *mask-users
       # The file store's volume, as in the daemon (WEB_STORAGE_DIR).
       - ${TG_STORE_VOLUME_DIR:-./data/storage}:/tgstore
       # The render service's socket (RENDER_SOCKET); pages fall back to
       # browser rendering while it is not there.
       - render-socket:/run/tgloggerd-render
     # Not published to the host; nginx reaches it on http://10.0.88.7:8081
-    # (WEBAPI_LISTEN_PORT) over the tgnet network.
+    # (WEBAPI_LISTEN_PORT) over the tgnet network. It alone also joins
+    # searchnet, to reach the search engine (http://opensearch:9200).
     #
     # /api/health answers 200: the service runs and its database pools
     # answer (scripts/healthcheck.sh). The start period covers a build.
@@ -224,15 +276,16 @@ services:
     networks:
       tgnet:
         ipv4_address: 10.0.88.7
+      searchnet: {}
 
   # The optional search engine behind the advanced search's full-text
   # fields (webapi/README "Search engine"): OpenSearch, single node. It is
   # started only with the "search" profile (COMPOSE_PROFILES=search in .env,
   # or `docker compose --profile search up -d`), and the webapi service uses
   # it only when WEBAPI_SEARCH_ENGINE_URL names it; without either, search
-  # stays on MySQL as before. It runs on tgnet only: no port is published and
-  # nginx does not route to it, which is why its security plugin (TLS and
-  # logins) is off.
+  # stays on MySQL as before. Its security plugin (TLS and logins) is off,
+  # so nothing but webapi must reach it: it is on searchnet only (below),
+  # which has no address on the host, and no port is published.
   #
   # Memory: a 2 GB heap, and the rest of the container limit for Lucene's
   # off-heap buffers and the file system cache. Disk: the index is roughly
@@ -277,8 +330,7 @@ services:
       start_period: 60s
       start_interval: 2s
     networks:
-      tgnet:
-        ipv4_address: 10.0.88.8
+      searchnet: {}
 
   # The render service (web/app/server): turns a page's route and data into
   # HTML for the webapi service, over a Unix socket in the render-socket
@@ -400,3 +452,18 @@ networks:
         gateway: 10.0.88.1
     driver_opts:
       com.docker.network.bridge.name: tgnet
+  # The search engine's network: opensearch and webapi, nothing else.
+  # tgnet cannot be it: its bridge has an address on the host, so every
+  # host process and, through the host's forwarding, other bridges reach
+  # what is on it, and dockerd may run without managing a firewall
+  # (--iptables=false), which leaves "internal" alone without effect.
+  # "isolated" gives the bridge no address on the host at all (Docker
+  # 28 or later; it needs "internal"), so only the containers on it
+  # reach each other. Docker picks the subnet; webapi finds the engine
+  # by its service name.
+  searchnet:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: tgsearch
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

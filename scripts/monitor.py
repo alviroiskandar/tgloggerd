@@ -22,7 +22,9 @@ Checks:
               a service on purpose, delete it from "services" in
               <state dir>/state.json.
   mysql       the server sends its handshake on the compose network
-  search      OpenSearch's cluster health is green or yellow
+  search      OpenSearch's cluster health is green or yellow, asked from
+              inside its container (Docker's exec): the engine's network
+              has no address on the host
   webapi      /api/health answers "ok"
   public      TGL_MONITOR_PUBLIC_URL answers 200 through the proxy
   tdlib       the daemon's TDLib client is logged in and ready, from the
@@ -161,17 +163,24 @@ class Docker:
     def __init__(self, sock):
         self.sock = sock
 
-    def get(self, path):
-        c = UnixHTTPConnection(self.sock)
+    def request(self, method, path, body=None, ok=(200,), timeout=10):
+        c = UnixHTTPConnection(self.sock, timeout=timeout)
         try:
-            c.request("GET", path)
+            if body is None:
+                c.request(method, path)
+            else:
+                c.request(method, path, json.dumps(body),
+                          {"Content-Type": "application/json"})
             r = c.getresponse()
-            body = r.read()
-            if r.status != 200:
+            data = r.read()
+            if r.status not in ok:
                 raise RuntimeError(f"docker {path}: HTTP {r.status}")
-            return body
+            return data
         finally:
             c.close()
+
+    def get(self, path):
+        return self.request("GET", path)
 
     def json(self, path):
         return json.loads(self.get(path))
@@ -190,14 +199,33 @@ class Docker:
                        f"?stdout=1&stderr=1&since={since}")
         if info.get("Config", {}).get("Tty"):
             return raw.decode("utf-8", "replace")
-        # Without a tty the stream is multiplexed: an 8-byte header per
-        # frame (stream, 3 zero bytes, big-endian length).
-        out, i = [], 0
-        while i + 8 <= len(raw):
-            n = struct.unpack(">I", raw[i + 4:i + 8])[0]
-            out.append(raw[i + 8:i + 8 + n])
-            i += 8 + n
-        return b"".join(out).decode("utf-8", "replace")
+        return b"".join(d for _, d in frames(raw)).decode("utf-8", "replace")
+
+    def exec(self, cid, cmd, timeout=15):
+        """Runs cmd in the running container cid, without a tty, and
+        returns its exit code, stdout and stderr (bytes)."""
+        e = json.loads(self.request(
+            "POST", f"/containers/{cid}/exec",
+            {"Cmd": cmd, "AttachStdout": True, "AttachStderr": True},
+            ok=(201,)))["Id"]
+        raw = self.request("POST", f"/exec/{e}/start",
+                           {"Detach": False, "Tty": False},
+                           timeout=timeout)
+        out = b"".join(d for k, d in frames(raw) if k != 2)
+        err = b"".join(d for k, d in frames(raw) if k == 2)
+        code = self.json(f"/exec/{e}/json").get("ExitCode")
+        return code, out, err
+
+
+def frames(raw):
+    """The (stream, data) frames of a stream Docker multiplexes when
+    there is no tty: an 8-byte header per frame (stream, 3 zero bytes,
+    big-endian length); stream 1 is stdout, 2 stderr."""
+    i = 0
+    while i + 8 <= len(raw):
+        n = struct.unpack(">I", raw[i + 4:i + 8])[0]
+        yield raw[i], raw[i + 8:i + 8 + n]
+        i += 8 + n
 
 
 def address(info, network):
@@ -295,8 +323,19 @@ class Run:
                 "opensearch" not in self.state.get("services", []):
             self.ok("search")
             return
-        ip = self.svc_addr("opensearch")
-        status = self.http_json(f"http://{ip}:9200/_cluster/health")["status"]
+        # The engine is on a network the host has no address on
+        # (docker-compose.yml, searchnet), so ask from inside: the image
+        # has curl, which its healthcheck uses too.
+        info = self.container("opensearch")
+        if not info:
+            raise RuntimeError("no opensearch container")
+        code, out, err = self.docker.exec(
+            info["Id"], ["curl", "-sS", "--max-time", "8",
+                         "http://127.0.0.1:9200/_cluster/health"])
+        if code != 0:
+            msg = err.decode("utf-8", "replace").strip()[:200]
+            raise RuntimeError(f"curl exited {code}: {msg}")
+        status = json.loads(out)["status"]
         if status in ("green", "yellow"):
             self.ok("search")
         else:
