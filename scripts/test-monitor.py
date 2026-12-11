@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Tests of scripts/monitor.py's rules that need no Docker: the TDLib
 login check against a stand-in for the daemon's GET /v1/status on
-loopback, the integrity hook with a stand-in for
+loopback, the search check against a stand-in for Docker's exec API on
+a Unix socket, the integrity hook with a stand-in for
 scripts/integrity-check.sh, and the alerts they lead to. Nothing is sent
 and no settings file is read.
 
@@ -16,6 +17,8 @@ import http.server
 import importlib.util
 import json
 import os
+import socketserver
+import struct
 import sys
 import tempfile
 import threading
@@ -144,6 +147,124 @@ class TdlibCheck(unittest.TestCase):
             msg = monitor.decide({"tdlib": "TDLib client waiting"}, state,
                                  1000.0 + i * 300, 6, 25, "h")
             self.assertEqual("tdlib: TDLib client waiting" in msg, want)
+
+
+class FakeDockerAPI(http.server.BaseHTTPRequestHandler):
+    """Docker's exec endpoints, as the search check uses them: create,
+    start without a tty (a multiplexed stream, read until the daemon
+    closes it), inspect for the exit code."""
+    stdout, stderr, code = b"", b"", 0
+    cmds = []
+
+    def reply(self, status, body, ctype="application/json"):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        req = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/containers/os1/exec":
+            FakeDockerAPI.cmds.append(req["Cmd"])
+            self.reply(201, b'{"Id": "e1"}')
+        elif self.path == "/exec/e1/start" and req.get("Detach") is False:
+            body = b""
+            for k, d in ((1, self.stdout), (2, self.stderr)):
+                if d:
+                    body += bytes([k, 0, 0, 0]) + struct.pack(">I", len(d)) + d
+            self.reply(200, body, "application/vnd.docker.multiplexed-stream")
+        else:
+            self.reply(404, b'{"message": "no such container"}')
+
+    def do_GET(self):
+        if self.path == "/exec/e1/json":
+            self.reply(200, json.dumps({"ExitCode": self.code}).encode())
+        else:
+            self.reply(404, b"{}")
+
+    def address_string(self):
+        return "docker"
+
+    def log_message(self, *args):
+        pass
+
+
+class UnixHTTPServer(socketserver.ThreadingMixIn,
+                     socketserver.UnixStreamServer):
+    daemon_threads = True
+
+    def get_request(self):
+        req, _ = super().get_request()
+        return req, ("docker", 0)
+
+
+class SearchCheck(unittest.TestCase):
+    """The engine's network has no address on the host, so the check
+    asks from inside its container, through Docker's exec API."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        cls.sock = os.path.join(cls.dir, "docker.sock")
+        cls.srv = UnixHTTPServer(cls.sock, FakeDockerAPI)
+        cls.thread = threading.Thread(target=cls.srv.serve_forever,
+                                      daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        os.unlink(cls.sock)
+        os.rmdir(cls.dir)
+
+    def run_check(self, stdout=b"", stderr=b"", code=0, container=True):
+        FakeDockerAPI.stdout, FakeDockerAPI.stderr = stdout, stderr
+        FakeDockerAPI.code = code
+        FakeDockerAPI.cmds = []
+        run = monitor.Run(settings(DOCKER_HOST="unix://" + self.sock),
+                          {}, False)
+        if container:
+            run.by_service["opensearch"] = {"Id": "os1"}
+        run.guarded("search", run.check_search)
+        return run.result["search"]
+
+    def test_yellow_passes_asked_inside_the_container(self):
+        r = self.run_check(b'{"cluster_name": "c", "status": "yellow"}')
+        self.assertEqual(r, "")
+        self.assertEqual(len(FakeDockerAPI.cmds), 1)
+        cmd = FakeDockerAPI.cmds[0]
+        self.assertEqual(cmd[0], "curl")
+        self.assertIn("http://127.0.0.1:9200/_cluster/health", cmd)
+
+    def test_green_passes(self):
+        self.assertEqual(self.run_check(b'{"status": "green"}'), "")
+
+    def test_red_fails(self):
+        r = self.run_check(b'{"status": "red"}')
+        self.assertEqual(r, "cluster health red")
+
+    def test_no_answer_fails_with_curls_reason(self):
+        r = self.run_check(stderr=b"curl: (7) Failed to connect\n", code=7)
+        self.assertIn("curl exited 7", r)
+        self.assertIn("Failed to connect", r)
+
+    def test_stopped_container_fails(self):
+        run = monitor.Run(settings(DOCKER_HOST="unix://" + self.sock),
+                          {}, False)
+        run.by_service["opensearch"] = {"Id": "gone"}
+        run.guarded("search", run.check_search)
+        self.assertIn("HTTP 404", run.result["search"])
+
+    def test_not_deployed_passes(self):
+        self.assertEqual(self.run_check(container=False), "")
+
+    def test_missing_container_of_a_known_service_fails(self):
+        run = monitor.Run(settings(DOCKER_HOST="unix://" + self.sock),
+                          {"services": ["opensearch"]}, False)
+        run.guarded("search", run.check_search)
+        self.assertIn("no opensearch container", run.result["search"])
 
 
 class DrillCheck(unittest.TestCase):
