@@ -7,7 +7,7 @@ here, and only the files it needs, so `docker inspect` and `docker exec
 every process it starts.
 
     settings.env       every setting that is not a secret; every service
-    mysql-root.env     MYSQL_ROOT_PASSWORD              mysql, tgloggerd
+    mysql-root.env     MYSQL_ROOT_PASSWORD              mysql
     mysql-init.env     MYSQL_DATABASE, MYSQL_USER,      mysql
                        MYSQL_PASSWORD
     logger-db.env      TG_DB_PASSWORD                   tgloggerd, discordd
@@ -18,13 +18,24 @@ every process it starts.
     smtp.env           WEBAPI_SMTP_USER,                webapi
                        WEBAPI_SMTP_PASSWORD
 
-tgloggerd needs the MySQL root password for the web table grants it
-applies after its migrations (run.sh, apply_web_grants; web/README.web,
-"Database and accounts"), and mysql needs the web passwords for its
-first-initialization hook (docker/mysql/init/10-web-users.sh). The
-render and stills services get none of these files, and neither does
-the optional opensearch service, which needs no secret while its
+Only mysql gets the MySQL root password: tgloggerd applies the web
+table grants after its migrations as the logger's user, which holds
+GRANT OPTION on its own database (run.sh, apply_web_grants;
+web/README.web, "Database and accounts"). mysql needs the web passwords
+for its first-initialization hook (docker/mysql/init/10-web-users.sh).
+The render and stills services get none of these files, and neither
+does the optional opensearch service, which needs no secret while its
 security plugin is off (webapi/README, "Search engine").
+
+A data directory initialized while tgloggerd still got mysql-root.env
+lacks the logger's GRANT OPTION and its grant on web_grants_version.
+Give both once as MySQL root before deploying the change that took the
+file away from tgloggerd (the statements are in web/README.web,
+"Database and accounts"), then recreate tgloggerd so it starts without
+the root password, and check that its log shows "Applying the web table
+grants" with no warning after it:
+
+    docker compose up -d --force-recreate tgloggerd
 
 Each secret is in one file only, so changing a password means changing
 one file. A setting holds no secret, so a new one goes to settings.env;
