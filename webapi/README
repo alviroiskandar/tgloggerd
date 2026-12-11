@@ -787,9 +787,15 @@ every compose command that should include it, and start it:
 
     docker compose --profile search up -d opensearch
 
-  - Network: tgnet only (10.0.88.8:9200). No port is published and
-    nginx does not route to it; with the security plugin off it has no
-    logins, so nothing outside the compose network must reach it.
+  - Network: searchnet only, which it shares with this service alone
+    (http://opensearch:9200, its service name: Docker picks the
+    subnet). With the security plugin off it has no logins, so nothing
+    else must reach it: no port is published, nginx does not route to
+    it, and the network's bridge has no address on the host
+    (gateway_mode_ipv4 "isolated"), so neither host processes nor
+    containers on other bridges reach it, even where dockerd manages no
+    firewall. tgnet would not do: its bridge has an address on the
+    host. Check with `ip -4 addr show tgsearch`, which lists none.
   - Memory: a 2 GB Java heap (OPENSEARCH_JAVA_OPTS) in a 4 GB
     container; the rest is for Lucene's off-heap buffers and the page
     cache. A bigger archive wants more page cache rather than more
@@ -861,9 +867,8 @@ idempotent:
     every message as it is; a state from before the cursor existed
     reads every version once. What changes
     a message's text without a version row and loses its event is not
-    found this way: deleting the index and its -state index (curl -X
-    DELETE http://opensearch:9200/<name>,<name>-state from a container
-    on tgnet, while the service runs or not) has it rebuilt.
+    found this way: deleting the index and its -state index (the
+    command below, while the service runs or not) has it rebuilt.
   - Messages back after a recheck: a recheck that finds a message gone
     marks it deleted (meta.deleted_on_recheck), and a later copy of it
     clears deleted_at again, without a version row or a newer edit
@@ -888,9 +893,11 @@ another version: it logs why and tries again every minute, so the old
 index soon falls behind and searches go to MySQL ("behind"). After an
 upgrade that changes the version (version 2 splits words at
 punctuation, so "kernel" finds "git.kernel.org"), delete the index and
-its -state index from a container on tgnet:
+its -state index, from inside the engine's container (its network is
+not reachable from the host or tgnet):
 
-    curl -X DELETE 'http://opensearch:9200/<name>,<name>-state'
+    docker compose exec opensearch \
+        curl -X DELETE 'http://127.0.0.1:9200/<name>,<name>-state'
 
 The indexer then creates the new index on its next try and backfills
 it from the beginning; searches go to MySQL ("behind") until the

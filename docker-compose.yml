@@ -210,7 +210,8 @@ services:
       # browser rendering while it is not there.
       - render-socket:/run/tgloggerd-render
     # Not published to the host; nginx reaches it on http://10.0.88.7:8081
-    # (WEBAPI_LISTEN_PORT) over the tgnet network.
+    # (WEBAPI_LISTEN_PORT) over the tgnet network. It alone also joins
+    # searchnet, to reach the search engine (http://opensearch:9200).
     #
     # /api/health answers 200: the service runs and its database pools
     # answer (scripts/healthcheck.sh). The start period covers a build.
@@ -224,15 +225,16 @@ services:
     networks:
       tgnet:
         ipv4_address: 10.0.88.7
+      searchnet: {}
 
   # The optional search engine behind the advanced search's full-text
   # fields (webapi/README "Search engine"): OpenSearch, single node. It is
   # started only with the "search" profile (COMPOSE_PROFILES=search in .env,
   # or `docker compose --profile search up -d`), and the webapi service uses
   # it only when WEBAPI_SEARCH_ENGINE_URL names it; without either, search
-  # stays on MySQL as before. It runs on tgnet only: no port is published and
-  # nginx does not route to it, which is why its security plugin (TLS and
-  # logins) is off.
+  # stays on MySQL as before. Its security plugin (TLS and logins) is off,
+  # so nothing but webapi must reach it: it is on searchnet only (below),
+  # which has no address on the host, and no port is published.
   #
   # Memory: a 2 GB heap, and the rest of the container limit for Lucene's
   # off-heap buffers and the file system cache. Disk: the index is roughly
@@ -277,8 +279,7 @@ services:
       start_period: 60s
       start_interval: 2s
     networks:
-      tgnet:
-        ipv4_address: 10.0.88.8
+      searchnet: {}
 
   # The render service (web/app/server): turns a page's route and data into
   # HTML for the webapi service, over a Unix socket in the render-socket
@@ -400,3 +401,18 @@ networks:
         gateway: 10.0.88.1
     driver_opts:
       com.docker.network.bridge.name: tgnet
+  # The search engine's network: opensearch and webapi, nothing else.
+  # tgnet cannot be it: its bridge has an address on the host, so every
+  # host process and, through the host's forwarding, other bridges reach
+  # what is on it, and dockerd may run without managing a firewall
+  # (--iptables=false), which leaves "internal" alone without effect.
+  # "isolated" gives the bridge no address on the host at all (Docker
+  # 28 or later; it needs "internal"), so only the containers on it
+  # reach each other. Docker picks the subnet; webapi finds the engine
+  # by its service name.
+  searchnet:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: tgsearch
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
