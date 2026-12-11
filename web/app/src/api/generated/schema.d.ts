@@ -1975,6 +1975,8 @@ export interface components {
             since: string;
         };
         HistoryEntry: {
+            /** @description The oldest entry of its kind on this timeline (by time, then id): the value first seen, not a change. Set on every page, whichever page holds that entry. */
+            first: boolean;
             /** @enum {string} */
             kind: "name" | "username" | "bio" | "phone" | "photo";
             at: string;
@@ -2046,6 +2048,8 @@ export interface components {
             next: string | null;
         };
         GroupHistoryEntry: {
+            /** @description The oldest entry of its kind on this timeline (by time, then id): the value first seen, not a change. Set on every page, whichever page holds that entry. */
+            first: boolean;
             /** @enum {string} */
             kind: "title" | "description" | "username" | "photo" | "admin";
             at: string;

@@ -37,7 +37,11 @@ type HistoryEntry struct {
 	// Status is an admin change's status at the event (creator,
 	// administrator).
 	Status string
-	rowID  uint64 // the row's id in its own table, for the cursor
+	// First: the oldest row of its kind on this timeline (by time,
+	// then id): the value first seen, not a change. Set on every page,
+	// whichever page holds that row.
+	First bool
+	rowID uint64 // the row's id in its own table, for the cursor
 	// photoID is a photo change's item in the photo list (photoItems).
 	photoID uint64
 }
@@ -149,10 +153,13 @@ func history(ctx context.Context, db *sql.DB, union string, kinds []string, id i
 			"AND (t.kind > ? OR (t.kind = ? AND t.id < ?))) "
 		args = append(args, c.at, c.at, c.kind, c.kind, c.id)
 	}
+	// The rank runs over the whole timeline, before the cursor cuts
+	// it, so a page knows the first row of each kind wherever it is.
 	q := "SELECT t.kind, t.id, UNIX_TIMESTAMP(t.created_at), COALESCE(t.detail, ''), " +
 		"COALESCE(t.action, ''), COALESCE(t.file_id, 0), " + fileColumnsOf("f") +
-		", t.user_id, COALESCE(t.ukind, ''), COALESCE(t.collectible, 0) FROM (" + union +
-		") t LEFT JOIN telegram_files f ON f.id = t.file_id " + where +
+		", t.user_id, COALESCE(t.ukind, ''), COALESCE(t.collectible, 0), t.rk = 1 FROM (" +
+		"SELECT u.*, ROW_NUMBER() OVER (PARTITION BY u.kind ORDER BY u.created_at, u.id) AS rk " +
+		"FROM (" + union + ") u) t LEFT JOIN telegram_files f ON f.id = t.file_id " + where +
 		"ORDER BY t.created_at DESC, t.kind, t.id DESC LIMIT ?"
 	args = append(args, limit+1)
 	rows, err := db.QueryContext(ctx, q, args...)
@@ -169,7 +176,7 @@ func history(ctx context.Context, db *sql.DB, union string, kinds []string, id i
 			uk   string
 		)
 		dest := append([]any{&e.Kind, &e.rowID, &e.At, &e.Detail, &e.Action, &file}, f.dest()...)
-		dest = append(dest, &e.UserID, &uk, &e.Collectible)
+		dest = append(dest, &e.UserID, &uk, &e.Collectible, &e.First)
 		if err := rows.Scan(dest...); err != nil {
 			return HistoryPage{}, err
 		}

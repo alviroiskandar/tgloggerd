@@ -266,6 +266,9 @@ type historyJSON struct {
 	// /api/users/{id}/photos or /api/groups/{id}/photos; absent
 	// elsewhere.
 	PhotoID *uint64 `json:"photo_id,omitempty"`
+	// First: the oldest entry of its kind on the timeline, the value
+	// first seen rather than a change.
+	First bool `json:"first"`
 }
 
 type userProps struct {
@@ -294,7 +297,8 @@ type userLimitedProps struct {
 
 func (v view) history(e logdb.HistoryEntry) historyJSON {
 	j := historyJSON{Kind: e.Kind, At: iso(e.At), Detail: e.Detail, Action: e.Action,
-		UsernameKind: e.UsernameKind, Collectible: e.Collectible, Status: e.Status}
+		UsernameKind: e.UsernameKind, Collectible: e.Collectible, Status: e.Status,
+		First: e.First}
 	if e.Kind == "photo" {
 		j.Detail = ""
 		if e.Photo.ID == 0 {

@@ -5736,8 +5736,14 @@ components:
           type: string
     HistoryEntry:
       type: object
-      required: [kind, at]
+      required: [kind, at, first]
       properties:
+        first:
+          type: boolean
+          description: >-
+            The oldest entry of its kind on this timeline (by time, then
+            id): the value first seen, not a change. Set on every page,
+            whichever page holds that entry.
         kind:
           type: string
           enum: [name, username, bio, phone, photo]
@@ -5864,8 +5870,14 @@ components:
           description: The next page's cursor (before=); null at the end.
     GroupHistoryEntry:
       type: object
-      required: [kind, at]
+      required: [kind, at, first]
       properties:
+        first:
+          type: boolean
+          description: >-
+            The oldest entry of its kind on this timeline (by time, then
+            id): the value first seen, not a change. Set on every page,
+            whichever page holds that entry.
         kind:
           type: string
           enum: [title, description, username, photo, admin]

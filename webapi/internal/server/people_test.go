@@ -68,6 +68,26 @@ type tHist struct {
 	Photo                    *string
 	Removed                  bool
 	User                     *tUser
+	First                    *bool
+}
+
+// checkFirst: in a whole timeline (newest first), every entry carries
+// "first", and it is true exactly on the oldest entry of each kind.
+func checkFirst(t *testing.T, what string, all []tHist) {
+	t.Helper()
+	last := map[string]int{}
+	for i, h := range all {
+		if h.First == nil {
+			t.Fatalf("%s: entry %d has no first", what, i)
+		}
+		last[h.Kind] = i
+	}
+	for i, h := range all {
+		if want := last[h.Kind] == i; *h.First != want {
+			t.Errorf("%s: entry %d (%s %q) first=%v, want %v", what, i, h.Kind,
+				h.Detail, *h.First, want)
+		}
+	}
 }
 
 type tHistPage struct {
@@ -174,6 +194,7 @@ func TestUserHistoryPaging(t *testing.T) {
 			}
 			seen[k] = true
 		}
+		checkFirst(t, fmt.Sprintf("user, limit %d", limit), all)
 		want := (160 + limit - 1) / limit
 		if len(all) != 160 || pages != want {
 			t.Errorf("limit %d: %d entries in %d pages, want 160 in %d", limit, len(all), pages, want)
@@ -251,6 +272,7 @@ func TestGroupHistoryPaging(t *testing.T) {
 	}
 	for _, limit := range []int{1, 2, 100, 125, 500} {
 		all, pages := walk(e, "groups", historyLab, limit)
+		checkFirst(t, fmt.Sprintf("group, limit %d", limit), all)
 		if want := (125 + limit - 1) / limit; len(all) != 125 || pages != want ||
 			all[124].Detail != "Title 1" {
 			t.Errorf("limit %d: %d entries in %d pages, want 125 in %d", limit, len(all), pages, want)
