@@ -135,7 +135,8 @@ MsgCountRefetch DB::upsertPrivateMessage(const models::PrivateMessage &msg)
 			"       tdlib_type, content_extra, " +
 			std::string(kCuratedExtraSame) +
 			", JSON_EXTRACT(meta, '$.deleted_on_recheck') ="
-			"  CAST('true' AS JSON)"
+			"  CAST('true' AS JSON),"
+			" sender_id"
 			" FROM telegram_private_messages"
 			" WHERE chat_id = ? AND message_id = ?",
 			{ entities_param, extra_param, (int64_t)msg.chat_id,
@@ -339,6 +340,29 @@ MsgCountRefetch DB::upsertPrivateMessage(const models::PrivateMessage &msg)
 					     old[10].value_or("0") == "1",
 					     msg.reread))
 			refetch.change = MsgChange::Edited;
+
+		/*
+		 * A re-ingest that changed none of the above can still change
+		 * what the row shows: the sender is written from every copy,
+		 * and the content from one at least as recent as the stored
+		 * one, at an equal edit date too. Report that as an edit, so
+		 * the search index, which takes them from the edited event,
+		 * does not keep the old ones.
+		 */
+		if (refetch.change == MsgChange::None) {
+			const std::optional<int64_t> old_sender =
+				old[12].has_value()
+					? std::optional<int64_t>(
+						  std::stoll(*old[12]))
+					: std::nullopt;
+			const bool content_moved =
+				msg.edit_date >= old_edit_date &&
+				(old_content.content_type !=
+					 msg.content.content_type ||
+				 old_content.text != msg.content.text);
+			if (old_sender != msg.sender_id || content_moved)
+				refetch.change = MsgChange::Edited;
+		}
 
 		/*
 		 * Update the telegram_private_messages row.

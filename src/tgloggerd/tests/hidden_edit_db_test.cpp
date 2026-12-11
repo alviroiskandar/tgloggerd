@@ -30,6 +30,8 @@ static int g_failures;
 	} while (0)
 
 static const int64_t kGroup = -4242029;
+/* Ids no real user has. */
+static const int64_t kUserA = 4241, kUserB = 4242;
 
 static std::string env(const char *k, const char *def = "")
 {
@@ -42,6 +44,10 @@ static void cleanup(mysql::Database &raw)
 	raw.execute("DELETE FROM telegram_group_messages WHERE chat_id = ?",
 		    { kGroup });
 	raw.execute("DELETE FROM `telegram_groups` WHERE id = ?", { kGroup });
+	raw.execute("DELETE FROM telegram_private_messages WHERE chat_id = ?",
+		    { kUserA });
+	for (int64_t u : { kUserA, kUserB })
+		raw.execute("DELETE FROM telegram_users WHERE id = ?", { u });
 }
 
 static models::GroupMessage copy(int64_t id, const char *text,
@@ -148,6 +154,59 @@ int main(void)
 		CHECK(history(raw, 6) == "v1 | v0" &&
 		      r.change == MsgChange::Edited,
 		      "keeps its version and reads as edited");
+	}
+
+	printf("a re-ingest that changes what the row shows:\n");
+	{
+		for (int64_t u : { kUserA, kUserB }) {
+			models::User usr;
+			usr.id = u;
+			usr.first_name = "sender test";
+			db.upsertUser(usr);
+		}
+		models::GroupMessage m = copy(20, "who said it");
+		m.sender_user_id = kUserA;
+		db.upsertGroupMessage(m);
+		CHECK(db.upsertGroupMessage(m).change == MsgChange::None,
+		      "the same copy again is no change");
+		m.sender_user_id = kUserB;
+		CHECK(db.upsertGroupMessage(m).change == MsgChange::Edited,
+		      "another sender in a group reads as edited");
+		m.sender_user_id.reset();
+		m.sender_chat_id = kGroup;
+		CHECK(db.upsertGroupMessage(m).change == MsgChange::Edited,
+		      "and so does a sender chat instead of a user");
+
+		models::GroupMessage r = copy(21, "", "messageUnsupported",
+					      models::MessageContentType::Unknown);
+		db.upsertGroupMessage(r);
+		r = copy(21, "", "messagePhoto",
+			 models::MessageContentType::Photo);
+		r.reread = true;
+		CHECK(db.upsertGroupMessage(r).change == MsgChange::Edited,
+		      "a re-read that changes the kind at the same edit date");
+
+		models::GroupMessage o = copy(22, "new");
+		o.edit_date = 1700000500;
+		db.upsertGroupMessage(o);
+		models::GroupMessage older = copy(22, "old");
+		older.edit_date = 1700000400;
+		CHECK(db.upsertGroupMessage(older).change == MsgChange::None,
+		      "an older copy, whose content is not taken, is no change");
+
+		models::PrivateMessage p;
+		p.chat_id = kUserA;
+		p.message_id = 30;
+		p.date = 1700000030;
+		p.sender_id = kUserA;
+		p.content.content_type = models::MessageContentType::Text;
+		p.content.text = std::string("dm");
+		db.upsertPrivateMessage(p);
+		CHECK(db.upsertPrivateMessage(p).change == MsgChange::None,
+		      "a private message's same copy is no change");
+		p.sender_id.reset();
+		CHECK(db.upsertPrivateMessage(p).change == MsgChange::Edited,
+		      "another sender of a private message reads as edited");
 	}
 
 	cleanup(raw);
