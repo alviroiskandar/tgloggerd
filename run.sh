@@ -356,18 +356,18 @@ apply_migrations() {
 # migrations have run, so this follows every `migrate up`. GRANT only adds
 # privileges, so a repeat run changes nothing.
 #
-# It needs MySQL root (the logger's user has no GRANT OPTION), with the
-# MYSQL_ROOT_PASSWORD the mysql service was initialized with, over TCP, so
-# root must exist for this container's address: root@'%' as the image
-# creates it, or root@TG_DB_CLIENT_HOST (docker/mysql/init). The image has
-# no mysql client, so the migration runner applies the rendered file,
-# recording its version in a table of the web database; resetting that
-# version first makes every run apply the file in full. A failure only warns: the daemon does not need these
-# grants, only the web's admin pages do.
+# It runs as the logger's user, the one the migrations use, which holds
+# GRANT OPTION on its own database and ALL on web_grants_version in the
+# web's database: docker/mysql/init gives both on a fresh data directory,
+# and an older one needs them granted once by hand (web/README.web). The
+# image has no mysql client, so the migration runner applies the rendered
+# file, recording its version in web_grants_version; resetting that
+# version first makes every run apply the file in full. A failure only
+# warns: the daemon does not need these grants, only the web's admin
+# pages do.
 apply_web_grants() {
-	if [ -z "${MYSQL_ROOT_PASSWORD:-}" ] || [ -z "${WEB_DB_RO_USER:-}" ] ||
-		[ -z "${WEB_DB_APP_NAME:-}" ]; then
-		log "Skipping the web table grants (MYSQL_ROOT_PASSWORD, WEB_DB_RO_USER or WEB_DB_APP_NAME is not set)"
+	if [ -z "${WEB_DB_RO_USER:-}" ] || [ -z "${WEB_DB_APP_NAME:-}" ]; then
+		log "Skipping the web table grants (WEB_DB_RO_USER or WEB_DB_APP_NAME is not set)"
 		return 0
 	fi
 	# The names are substituted into SQL and into a sed expression.
@@ -395,13 +395,14 @@ apply_web_grants() {
 		-e "s/@WEB_DB_RO_USER@/${WEB_DB_RO_USER}/g" \
 		-e "s|@DB_CLIENT_HOST@|${host}|g" \
 		docker/mysql/web-grants.sql >"${dir}/1_web_grants.up.sql"
-	local db=(root "$MYSQL_ROOT_PASSWORD" "$TG_DB_HOST" "$TG_DB_PORT"
+	local db=("$TG_DB_USER" "$TG_DB_PASSWORD" "$TG_DB_HOST" "$TG_DB_PORT"
 		"$WEB_DB_APP_NAME" x-migrations-table=web_grants_version)
 	{ run_migrate "${db[@]}" -path "$dir" force -- -1 &&
 		run_migrate "${db[@]}" -path "$dir" up; } || rc=$?
 	rm -rf "${dir:?}"
 	if [ "$rc" -ne 0 ]; then
-		echo "run.sh: WARNING: the web table grants were not applied; the web cannot change integrations, routes, bots or the MCP allowlist (see web/README.web)" >&2
+		echo "run.sh: WARNING: the web table grants were not applied; the web cannot change integrations, routes, bots or the MCP allowlist" >&2
+		echo "run.sh: WARNING: a \"command denied\" above most likely means ${TG_DB_USER} lacks GRANT OPTION on ${TG_DB_NAME} or ALL on ${WEB_DB_APP_NAME}.web_grants_version; grant both once as MySQL root (web/README.web, \"Database and accounts\")" >&2
 	fi
 }
 
@@ -409,8 +410,7 @@ apply_web_grants() {
 # (env/README). Each mode below still unsets the secrets its component does
 # not use, before building it, so a variable that reaches the wrong service
 # (an env file given to too many, a variable set by hand) is not held by the
-# build or by the process run.sh execs either. The daemon drops
-# MYSQL_ROOT_PASSWORD as soon as its grants step has used it.
+# build or by the process run.sh execs either.
 # A deployment that holds data sets TG_REQUIRE_EXISTING_DATA=1 (in
 # env/settings.env). docker-compose.yml falls back to directories in the
 # checkout when a data directory variable is missing from .env, and docker
@@ -440,7 +440,7 @@ case "$MODE" in
 daemon)
 	: "${TG_DB_HOST:?TG_DB_HOST is not set}" "${TG_DB_PORT:?TG_DB_PORT is not set}"
 	: "${TG_DB_USER:?}" "${TG_DB_PASSWORD:?}" "${TG_DB_NAME:?}"
-	unset MYSQL_PASSWORD WEB_DB_RO_PASSWORD WEB_DB_APP_PASSWORD DISCORD_BOT_TOKEN
+	unset MYSQL_ROOT_PASSWORD MYSQL_PASSWORD WEB_DB_RO_PASSWORD WEB_DB_APP_PASSWORD DISCORD_BOT_TOKEN
 
 	# The migration checks come first, before the slow build: a start
 	# that cannot migrate fails within seconds.
@@ -460,7 +460,6 @@ daemon)
 
 	apply_migrations daemon "${tg_db[@]}" migrations
 	apply_web_grants
-	unset MYSQL_ROOT_PASSWORD
 
 	log "Starting tgloggerd"
 	exec build/tgloggerd

@@ -10,8 +10,10 @@
 #   b. it is a no-op on a database the CLI migrated, and finishes one the
 #      CLI migrated only part of the way;
 #   c. it runs the web grants pattern of run.sh (force -1, then up, with
-#      x-migrations-table=web_grants_version), twice, leaving the web's
-#      own version table alone;
+#      x-migrations-table=web_grants_version) as a logger-like account
+#      with the grants docker/mysql/init gives it, three times, leaving
+#      the web's own version table alone; without GRANT OPTION the same
+#      run fails with ERROR 1142, and with it the next run recovers;
 #   d. it refuses a dirty database with the CLI's message and status;
 #   e. a wrong password fails naming the server and database, never the
 #      password;
@@ -184,6 +186,11 @@ sql <<SQL
 CREATE USER 'mig'@'%' IDENTIFIED BY '$MIG_PW';
 GRANT ALL PRIVILEGES ON *.* TO 'mig'@'%';
 CREATE USER 'web_ro'@'%' IDENTIFIED BY 'unused';
+-- The logger's user as the image and docker/mysql/init leave it, except
+-- for GRANT OPTION, which section c adds after showing it is needed.
+CREATE USER 'lg'@'%' IDENTIFIED BY '$MIG_PW';
+GRANT ALL ON \`fresh\_tg\`.* TO 'lg'@'%';
+GRANT ALL ON fresh_web.web_grants_version TO 'lg'@'%';
 CREATE DATABASE fresh_tg; CREATE DATABASE fresh_web;
 CREATE DATABASE cli_tg; CREATE DATABASE cli_web; CREATE DATABASE half_tg;
 CREATE DATABASE dirty_tg; CREATE DATABASE sample_tg; CREATE DATABASE control_tg;
@@ -196,7 +203,7 @@ dbenv cli_tg.env mig "$MIG_PW" cli_tg
 dbenv cli_web.env mig "$MIG_PW" cli_web
 dbenv half_tg.env mig "$MIG_PW" half_tg
 dbenv dirty_tg.env mig "$MIG_PW" dirty_tg
-dbenv grants.env root "$ROOT_PW" fresh_web x-migrations-table=web_grants_version
+dbenv grants.env lg "$MIG_PW" fresh_web x-migrations-table=web_grants_version
 dbenv bad.env mig "$BAD_PW" fresh_tg
 
 echo "== a. fresh databases"
@@ -247,6 +254,12 @@ mkdir -p "$WORK/grants"
 sed -e 's/@TG_DB_NAME@/fresh_tg/g' -e 's/@WEB_DB_RO_USER@/web_ro/g' \
 	-e 's/@DB_CLIENT_HOST@/%/g' \
 	"$ROOT/docker/mysql/web-grants.sql" >"$WORK/grants/1_web_grants.up.sql"
+rc=0; out=$(dbm grants.env -path /work/grants up) || rc=$?
+[ "$rc" != 0 ] || fail "grants applied without GRANT OPTION: $out"
+grep -q 'Error 1142' <<<"$out" || fail "grants without GRANT OPTION failed for another reason: $out"
+sql -e "SHOW GRANTS FOR 'web_ro'@'%'" | grep -q 'fresh_tg' &&
+	fail "web_ro got a grant from a run without GRANT OPTION"
+sql -e "GRANT GRANT OPTION ON \`fresh\\_tg\`.* TO 'lg'@'%'"
 for round in 1 2; do
 	rc=0; out=$(dbm grants.env -path /work/grants force -- -1) || rc=$?
 	expect "$rc" 0 "grants round $round: force -- -1" "$out"
@@ -264,7 +277,9 @@ expect "$rc" 0 "grants round 3: up" "$out"
 	fail "the grants run touched the web's schema_migrations"
 sql -e "SHOW GRANTS FOR 'web_ro'@'%'" | grep -q 'fresh_tg`.`telegram_discord_webhooks' ||
 	fail "web_ro did not get its grants"
-pass "grants applied three times, web's own version table untouched"
+sql -e "SHOW GRANTS FOR 'web_ro'@'%'" | grep -qE 'UPDATE \(`note`\).* ON `fresh_tg`\.`telegram_public_groups`' ||
+	fail "web_ro did not get its column grant"
+pass "grants refused (1142) without GRANT OPTION; with it applied three times as the logger, web's own version table untouched"
 
 echo "== d. dirty database"
 rc=0; out=$(cli dirty_tg -path migrations up 3) || rc=$?

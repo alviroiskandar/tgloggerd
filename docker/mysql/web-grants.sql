@@ -6,9 +6,11 @@
 -- migrations have not created the tables at that point. run.sh renders this
 -- file (@TG_DB_NAME@, @WEB_DB_RO_USER@, and @DB_CLIENT_HOST@ from
 -- TG_DB_CLIENT_HOST: the host the account exists with) and applies it as
--- MySQL root after every `migrate up` of the daemon. GRANT only adds
--- privileges, so a repeat run changes nothing. Add a table here in the same
--- change as the migration that creates it.
+-- the logger's user, which holds GRANT OPTION on its own database
+-- (docker/mysql/init, web/README.web), after every `migrate up` of the
+-- daemon. So every GRANT here must be on a table of the logger's database.
+-- GRANT only adds privileges, so a repeat run changes nothing. Add a table
+-- here in the same change as the migration that creates it.
 
 -- The web app manages the Discord webhook integrations, which live in the
 -- logger's schema; grant it write access to just that one table (the read-only
