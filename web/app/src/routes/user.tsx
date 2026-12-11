@@ -28,9 +28,13 @@ const KIND = {
 	name: [Type, 'Name changed'], username: [AtSign, 'Username'], bio: [Quote, 'Bio changed'],
 	phone: [Phone, 'Phone changed'], photo: [Image, 'Profile photo'],
 } as const;
+const FIRST = { name: 'Name first seen', phone: 'Phone first seen' } as const;
 
 function HistItem({ e, v, onPhoto }: { e: HistoryEntry; v: Viewer; onPhoto?: (id: number) => void }) {
-	const [I, title] = KIND[e.kind];
+	const [I, changed] = KIND[e.kind];
+	// The oldest entry of a value kind is the value first seen, not a
+	// change (the server marks it first, whichever page holds it).
+	const title = e.first && e.kind in FIRST ? FIRST[e.kind as keyof typeof FIRST] : changed;
 	let body;
 	if (e.kind === 'photo') {
 		const img = e.photo ? <PhotoImg className="a-tl-photo" src={e.photo} alt="" width={72} height={72} /> : null;
@@ -39,6 +43,9 @@ function HistItem({ e, v, onPhoto }: { e: HistoryEntry; v: Viewer; onPhoto?: (id
 			: e.photo_id !== undefined && onPhoto ? <button type="button" className="a-tl-photobtn" onClick={() => onPhoto(e.photo_id!)} aria-label={`Show this photo, set ${dateTime(e.at, v)}`}>{img}</button> : img;
 	}
 	else if (e.kind === 'username') body = <span className={e.action === 'removed' ? 'strike' : ''}>{e.collectible && <Gem size={12} aria-label="collectible" />}@{e.detail}{e.username_kind === 'disabled' ? ' (off)' : ''}</span>;
+	// The account sees a phone number only of its contacts and of users
+	// who share it, so an empty one is hidden from it, not cleared.
+	else if (e.kind === 'phone' && !e.detail) body = <span className="a-muted" title="The logging account sees a phone number only of its contacts and users who share it with them.">hidden</span>;
 	else body = e.detail ? <span className="a-multiline">{e.detail}</span> : <span className="a-muted">(cleared)</span>;
 	return (
 		<li className={`a-tl ${e.kind === 'username' ? 'a-tl-accent' : e.kind === 'photo' ? 'a-tl-info' : ''}`}>
