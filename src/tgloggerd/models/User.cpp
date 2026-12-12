@@ -24,6 +24,35 @@ const char *user_type_to_string(models::UserType t)
 	return "unknown";
 }
 
+/*
+ * A bound value as MySQL returns the column it is written to: NULL as no
+ * value, a number in decimal, a string as is. Used to tell an upsert that
+ * would change nothing, so it is not sent.
+ */
+std::optional<std::string> as_text(const mysql::Param &v)
+{
+	if (std::holds_alternative<std::monostate>(v))
+		return std::nullopt;
+	if (const auto *s = std::get_if<std::string>(&v))
+		return *s;
+	if (const auto *i = std::get_if<int64_t>(&v))
+		return std::to_string(*i);
+	if (const auto *u = std::get_if<uint64_t>(&v))
+		return std::to_string(*u);
+	return std::nullopt;	/* double: not bound here */
+}
+
+/* Whether @row[@first..] holds exactly @params[1..] (params[0] is the id). */
+bool same_values(const mysql::Row &row, size_t first,
+		 const std::vector<mysql::Param> &params)
+{
+	for (size_t i = 1; i < params.size(); i++)
+		if (row.size() <= first + i - 1 ||
+		    row[first + i - 1] != as_text(params[i]))
+			return false;
+	return true;
+}
+
 mysql::Param b(bool v)
 {
 	return (int64_t)(v ? 1 : 0);
@@ -76,7 +105,13 @@ void DB::upsertUser(const models::User &u)
 		 */
 		auto old = tx.query(
 			"SELECT u.first_name, u.last_name, e.phone_number,"
-			" u.is_contact, u.own_name_known, e.user_id"
+			" u.is_contact, u.own_name_known, e.user_id,"
+			/* 6..19: every column the upsert writes, in its order */
+			" u.first_name, u.last_name, u.is_contact,"
+			" u.is_mutual_contact, u.contact_first_name,"
+			" u.contact_last_name, u.own_name_known, u.type,"
+			" u.accent_color_id, u.is_verified, u.is_scam, u.is_fake,"
+			" u.is_premium, u.is_support"
 			" FROM telegram_users u"
 			" LEFT JOIN telegram_user_extra_info e ON e.user_id = u.id"
 			" WHERE u.id = ?",
@@ -110,7 +145,7 @@ void DB::upsertUser(const models::User &u)
 			cl = plan.contact_name->second;
 		}
 
-		tx.execute(sql, {
+		const std::vector<mysql::Param> row_params = {
 			(int64_t)u.id,
 			plan.name.first,
 			plan.name.second,
@@ -126,7 +161,12 @@ void DB::upsertUser(const models::User &u)
 			b(u.is_fake),
 			b(u.is_premium),
 			b(u.is_support),
-		});
+		};
+		/* Most reports of a known user change nothing: then the
+		 * upsert, which still takes the row lock and logs the
+		 * statement, is not sent. */
+		if (old.empty() || !same_values(old[0], 6, row_params))
+			tx.execute(sql, row_params);
 
 		/* After the UPSERT, so the FK exists for a new user. */
 		for (const auto &h : plan.hist) {
@@ -483,7 +523,8 @@ void DB::upsertUserFullInfo(const models::UserFullInfo &fi)
 		 * yet, skip rather than create a partial row.
 		 */
 		auto exists = tx.query(
-			"SELECT e.user_id FROM telegram_users u"
+			"SELECT e.user_id, u.birthday_day, u.birthday_month,"
+			" u.birthday_year FROM telegram_users u"
 			" LEFT JOIN telegram_user_extra_info e ON e.user_id = u.id"
 			" WHERE u.id = ?", { (int64_t)fi.user_id });
 		if (exists.empty())
@@ -510,10 +551,13 @@ void DB::upsertUserFullInfo(const models::UserFullInfo &fi)
 
 		/* Birthday stays on the users row; bio and personal_chat_id go
 		 * to telegram_user_extra_info. */
-		tx.execute(
-			"UPDATE telegram_users SET birthday_day = ?, birthday_month = ?,"
-			" birthday_year = ? WHERE id = ?",
-			{ bday, bmon, byear, (int64_t)fi.user_id });
+		/* Only a birthday that changed is written. */
+		if (!same_values(exists[0], 1,
+				 { (int64_t)fi.user_id, bday, bmon, byear }))
+			tx.execute(
+				"UPDATE telegram_users SET birthday_day = ?,"
+				" birthday_month = ?, birthday_year = ? WHERE id = ?",
+				{ bday, bmon, byear, (int64_t)fi.user_id });
 
 		upsertUserExtraFromFullInfo(tx, fi, exists[0][0].has_value());
 	});

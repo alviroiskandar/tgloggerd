@@ -266,6 +266,70 @@ static void unchanged_syncs(DB &db, mysql::Database &raw)
 	      "without a history row, as before");
 }
 
+/* Birthday UPDATE statements run so far. Such an UPDATE with the stored
+ * values writes no row, so it is counted as a statement, not a write. */
+static long long birthday_updates(mysql::Database &raw)
+{
+	auto r = raw.query("SELECT COALESCE(SUM(COUNT_STAR), 0)"
+			   " FROM performance_schema.events_statements_summary_by_digest"
+			   " WHERE DIGEST_TEXT LIKE"
+			   " 'EXECUTE UPDATE `telegram_users` SET `birthday_day`%'");
+	return r.empty() ? -1 : std::stoll(r[0][0].value_or("-1"));
+}
+
+static void users_unchanged(DB &db, mysql::Database &raw)
+{
+	printf("an unchanged user and birthday:\n");
+	models::User u = user(kUser2, "9upsertTestSame_user000000001");
+	u.last_name = "same";
+	u.is_contact = true;		/* the name is stored as contact name */
+	u.accent_color_id = 3;
+	u.is_premium = true;
+	db.upsertUser(u);
+	long long w = writes(raw, "telegram_users");
+	db.upsertUser(u);
+	db.upsertUser(u);
+	CHECK(writes(raw, "telegram_users") == w,
+	      "an unchanged user is not written again");
+	u.is_verified = true;
+	db.upsertUser(u);
+	CHECK(writes(raw, "telegram_users") > w &&
+	      one(raw, "SELECT is_verified FROM telegram_users"
+		       " WHERE id = ?", kUser2) == "1",
+	      "a changed flag alone is still written");
+	u.is_contact = false;
+	db.upsertUser(u);
+	CHECK(one(raw, "SELECT COUNT(*) FROM telegram_users WHERE id = ?"
+		       " AND contact_first_name IS NULL AND is_contact = 0",
+		  kUser2) == "1",
+	      "and so is a contact name that went away");
+
+	models::UserFullInfo fi;
+	fi.user_id = kUser2;
+	fi.birthday_day = 29;
+	fi.birthday_month = 2;
+	db.upsertUserFullInfo(fi);
+	w = birthday_updates(raw);
+	db.upsertUserFullInfo(fi);
+	db.upsertUserFullInfo(fi);
+	CHECK(w > 0 && birthday_updates(raw) == w,
+	      "an unchanged birthday is not written again");
+	fi.birthday_year = 2000;
+	db.upsertUserFullInfo(fi);
+	CHECK(one(raw, "SELECT CONCAT_WS('-', birthday_year, birthday_month,"
+		       " birthday_day) FROM telegram_users WHERE id = ?",
+		  kUser2) == "2000-2-29",
+	      "a birthday that gained its year is written");
+	fi.birthday_day.reset();
+	fi.birthday_month.reset();
+	fi.birthday_year.reset();
+	db.upsertUserFullInfo(fi);
+	CHECK(one(raw, "SELECT COUNT(*) FROM telegram_users WHERE id = ?"
+		       " AND birthday_day IS NULL AND birthday_year IS NULL",
+		  kUser2) == "1",
+	      "and one that went away is cleared");
+}
+
 /* Rows inserted plus deleted in telegram_user_extra_info so far. */
 static long long extra_writes(mysql::Database &raw)
 {
@@ -340,6 +404,7 @@ int main(void)
 	usernames(db, raw);
 	extra_info(db, raw);
 	unchanged_syncs(db, raw);
+	users_unchanged(db, raw);
 
 	cleanup(raw);
 	if (g_failures) {
