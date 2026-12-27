@@ -6,6 +6,7 @@
 // beside the photo that does not close it while a click there does.
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures.ts';
+import { doublePress } from './press.ts';
 
 type Item = { id: number; url: string | null; video_url: string | null };
 
@@ -88,9 +89,9 @@ test('zooms by the wheel about the cursor, pans by a drag, toggles by a double c
 	// 0 fits it again; a double click toggles 2.5x and back.
 	await page.keyboard.press('0');
 	await expect.poll(() => img.evaluate((i) => i.style.transform)).toBe('');
-	await page.mouse.dblclick(p.x, p.y);
+	await doublePress(page, 'mouse', p);
 	await expect.poll(() => scale(img)).toBe(2.5);
-	await page.mouse.dblclick(p.x, p.y);
+	await doublePress(page, 'mouse', p);
 	await expect.poll(() => img.evaluate((i) => i.style.transform)).toBe('');
 
 	// Zoomed, the keys still step, older to the right, and the next photo
