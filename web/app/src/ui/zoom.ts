@@ -295,7 +295,8 @@ export function useZoom({ stage, img, resetKey }: { stage: HTMLElement | null; i
 			// A double click or tap on the photo toggles fitted and
 			// DOUBLE_ZOOM about the point.
 			if (r.single && !r.moved && x.onImg && els.current.img) {
-				const now = Date.now(), p = { x: e.clientX, y: e.clientY };
+				// When it was let go, not when a busy page got to it.
+				const now = e.timeStamp, p = { x: e.clientX, y: e.clientY };
 				const t = tap.current;
 				if (t && now - t.t <= DOUBLE_TAP_MS && dist(t.p, p) <= DOUBLE_TAP_PX) {
 					tap.current = null;

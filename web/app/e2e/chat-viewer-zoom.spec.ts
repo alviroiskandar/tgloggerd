@@ -7,6 +7,7 @@
 // double tap by CDP touch events.
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures.ts';
+import { doublePress } from './press.ts';
 
 const G = -1001669109501;
 type M = { message_id: number; content_type: string; album: unknown[]; media: { stored: boolean; url: string | null } | null; deleted_at: string | null };
@@ -81,9 +82,9 @@ test('zooms by the wheel about the cursor, pans by a drag, toggles by a double c
 	// 0 fits it again; a double click toggles 2.5x and back.
 	await page.keyboard.press('0');
 	await expect.poll(() => img.evaluate((i) => i.style.transform)).toBe('');
-	await page.mouse.dblclick(p.x, p.y);
+	await doublePress(page, 'mouse', p);
 	await expect.poll(() => scale(img)).toBe(2.5);
-	await page.mouse.dblclick(p.x, p.y);
+	await doublePress(page, 'mouse', p);
 	await expect.poll(() => img.evaluate((i) => i.style.transform)).toBe('');
 
 	// Zoomed, the arrow still steps, and the next photo starts fitted; a
@@ -142,10 +143,7 @@ test.describe('at a phone\'s width', () => {
 		expect(await at(page)).toBe(here);
 
 		// A double tap fits it again; fitted, a swipe steps.
-		for (let k = 0; k < 2; k++) {
-			await touch('touchStart', [{ x: c.x, y: c.y }]);
-			await touch('touchEnd', []);
-		}
+		await doublePress(page, 'touch', c);
 		await expect.poll(() => img.evaluate((i) => i.style.transform)).toBe('');
 		await touch('touchStart', [{ x: 80, y: c.y }]);
 		for (let k = 1; k <= 5; k++) await touch('touchMove', [{ x: 80 + 48 * k, y: c.y }]);
