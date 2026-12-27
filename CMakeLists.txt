@@ -138,6 +138,8 @@ add_executable(tgloggerd
 	src/tgloggerd/DiscordClient.hpp
 	src/tgloggerd/DiscordForwarder.cpp
 	src/tgloggerd/DiscordForwarder.hpp
+	src/tgloggerd/WebhookLanes.cpp
+	src/tgloggerd/WebhookLanes.hpp
 	src/tgloggerd/ForwardFilter.cpp
 	src/tgloggerd/ForwardFilter.hpp
 	src/tgloggerd/StoragePath.hpp
@@ -565,6 +567,40 @@ add_executable(recent_deletes_test EXCLUDE_FROM_ALL
 	src/tgloggerd/tests/recent_deletes_test.cpp)
 target_include_directories(recent_deletes_test PRIVATE src)
 target_compile_options(recent_deletes_test PRIVATE -Wall -Wextra)
+
+# The queue per webhook of the Discord forwarder (WebhookLanes.hpp); not
+# part of the default build:
+#   cmake --build build --target webhook_lanes_test && build/webhook_lanes_test
+add_executable(webhook_lanes_test EXCLUDE_FROM_ALL
+	src/tgloggerd/tests/webhook_lanes_test.cpp
+	src/tgloggerd/WebhookLanes.cpp
+	src/tgloggerd/helpers/log.c)
+target_include_directories(webhook_lanes_test PRIVATE src)
+target_compile_options(webhook_lanes_test PRIVATE -Wall -Wextra)
+target_link_libraries(webhook_lanes_test PRIVATE Threads::Threads)
+
+# The Discord forwarder under rate limits, posting to a stand-in for
+# Discord on loopback, against a throwaway MySQL with every migration
+# applied (TGL_TEST_MYSQL_*); not part of the default build:
+#   cmake --build build --target discord_forwarder_db_test && build/discord_forwarder_db_test
+add_executable(discord_forwarder_db_test EXCLUDE_FROM_ALL
+	src/tgloggerd/tests/discord_forwarder_db_test.cpp
+	src/tgloggerd/DiscordForwarder.cpp
+	src/tgloggerd/DiscordClient.cpp
+	src/tgloggerd/WebhookLanes.cpp
+	src/tgloggerd/ForwardFilter.cpp
+	src/tgloggerd/FileToken.cpp
+	src/tgloggerd/DB.cpp
+	${TGLOGGERD_MODEL_SOURCES}
+	src/mysql/ConnectionPool.cpp
+	src/mysql/Database.cpp
+	src/tgloggerd/helpers/log.c)
+target_include_directories(discord_forwarder_db_test PRIVATE src
+	${SODIUM_INCLUDE_DIRS})
+target_compile_options(discord_forwarder_db_test PRIVATE -Wall -Wextra)
+target_link_libraries(discord_forwarder_db_test PRIVATE connector-jdbc
+	OpenSSL::Crypto CURL::libcurl ${SODIUM_LIBRARIES}
+	nlohmann_json::nlohmann_json Threads::Threads)
 
 # Which name columns and name history rows a user report gives
 # (models::planUserName); not part of the default build:

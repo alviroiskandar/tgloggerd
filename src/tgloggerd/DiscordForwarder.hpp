@@ -6,9 +6,11 @@
 #define TGLOGGERD__DISCORD_FORWARDER_HPP
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -22,7 +24,7 @@
 #include "DB.hpp" /* DiscordWebhook */
 #include "DiscordClient.hpp"
 #include "FileToken.hpp"
-#include "ThreadPool.hpp"
+#include "WebhookLanes.hpp"
 #include "TDLib.hpp" /* ForwardMessage */
 
 namespace tgloggerd {
@@ -33,9 +35,18 @@ struct DiscordOrigin;
  * Mirrors live Telegram messages to Discord channels via incoming webhooks.
  *
  * forward() is called on the TDLib event thread and stays cheap: it looks the
- * chat up in an in-memory cache and hands the work to its own thread pool. Pool
- * tasks do the DB lookups (reply quote, sender avatar) and the HTTP POST, so the
- * event loop never blocks. Media is deferred: a live media message is recorded,
+ * chat up in an in-memory cache and queues the work, one job per webhook, in the
+ * webhook's own FIFO lane (WebhookLanes). The jobs do the DB lookups (reply
+ * quote, sender avatar) and the HTTP requests, so the event loop never blocks,
+ * not even when a lane is full: a new post or an edit is then dropped.
+ *
+ * Posts, edits and tombstones of a webhook all go through its lane, so they
+ * reach Discord in the order they happened on Telegram, and a rate limited one
+ * is sent again after the wait Discord asks for, however often that takes. The
+ * lanes are in memory: stop() goes on sending for a bounded time, and what is
+ * still queued then is lost (and logged).
+ *
+ * Media is deferred: a live media message is recorded,
  * and forwarded (as a Discord embed/link) once its file finishes downloading
  * (on_media_stored, driven from the file pipeline) -- backfilled files, absent
  * from the pending set, are ignored. Avatar/media URLs are the web's public
@@ -52,6 +63,9 @@ public:
 			 int refresh_secs, std::string public_url,
 			 const std::string &web_app_key);
 	~DiscordForwarder(void);
+
+	/* How long stop() goes on sending what is queued (default 20 s). */
+	void setStopWait(std::chrono::milliseconds w) { stop_wait_ = w; }
 
 	DiscordForwarder(const DiscordForwarder &) = delete;
 	DiscordForwarder &operator=(const DiscordForwarder &) = delete;
@@ -89,7 +103,7 @@ private:
 		std::string sender_name;
 		int64_t     reply_to_chat_id; /* the message this media replies to, */
 		int64_t     reply_to_msg_id;  /* so its preview is posted with the media */
-		bool        has_caption;      /* if so, do_text_forward showed the preview */
+		bool        has_caption;      /* if so, build_text showed the preview */
 		unsigned    type;             /* FWD_* bit of the media itself */
 	};
 	/* A webhook's guild/channel, to build a message jump link (from a
@@ -128,7 +142,33 @@ private:
 		bool        ok = false;
 	};
 
+	/* One HTTP request of a job, and what to do once it is through. */
+	struct Request {
+		enum class Op { Preview, Post, Edit, Tombstone };
+		Op		op;
+		std::string	url;
+		std::string	payload;
+		std::string	discord_id;     /* Edit, Tombstone: its target */
+		const char	*kind = nullptr; /* Post: "text" or "media" */
+	};
+	/*
+	 * Makes a job's requests, once, when the job first runs: by then
+	 * everything queued before it has been sent, and recorded. The
+	 * webhook info GET may be rate limited too; the result says so and
+	 * the builder runs again.
+	 */
+	using Builder = std::function<LaneResult(std::vector<Request> &)>;
+
+	void enqueue(const std::string &url, const char *what, int64_t chat_id,
+		     int64_t message_id, Builder build, bool force = false);
+	LaneResult send(int64_t chat_id, int64_t message_id,
+			std::vector<Request> &reqs, size_t &next);
+	void posted(int64_t chat_id, int64_t message_id, const Request &rq,
+		    const std::string &discord_id, std::vector<Request> &reqs);
+
 	std::vector<DiscordWebhook> webhooks_for(int64_t chat_id);
+	/* Whether the webhook is still enabled for the chat. */
+	bool still_enabled(int64_t chat_id, const std::string &url);
 	/*
 	 * True when `sender_id` is one of the bots discordd forwards Discord
 	 * messages into Telegram with. Such a message originated on Discord,
@@ -151,15 +191,20 @@ private:
 	std::string reply_embed(const ReplyInfo &ri,
 				const std::string &jump_url) const;
 	/* Discord jump link to the replied message in `webhook_url`'s channel, or
-	 * "" if it wasn't forwarded there / the webhook's guild is unknown. */
+	 * "" if it wasn't forwarded there / the webhook's guild is unknown.
+	 * @lr as webhook_info(). */
 	std::string reply_jump_url(const std::string &webhook_url,
-				   int64_t reply_chat_id, int64_t reply_msg_id);
-	/* Guild/channel of a webhook (cached; one GET per webhook). */
-	WebhookInfo webhook_info(const std::string &webhook_url);
-	/* Post the replied-message preview as its own (untracked) message to one
+				   int64_t reply_chat_id, int64_t reply_msg_id,
+				   LaneResult &lr);
+	/* Guild/channel of a webhook (cached; one GET per webhook). Sets @lr
+	 * when the GET was rate limited. */
+	WebhookInfo webhook_info(const std::string &webhook_url,
+				 LaneResult &lr);
+	/* Add the replied-message preview as its own (untracked) message to one
 	 * webhook, so a following post renders below it. */
-	void post_reply_preview(const std::string &webhook_url, const Sender &s,
-				const ReplyInfo &ri);
+	LaneResult add_reply_preview(const std::string &webhook_url,
+				     const Sender &s, const ReplyInfo &ri,
+				     std::vector<Request> &reqs);
 	/*
 	 * `ping_user_id`, when set, is the ONE user a mention in `content` is
 	 * permitted to notify. Everything else stays unpingable.
@@ -167,19 +212,23 @@ private:
 	std::string build_payload(const Sender &s, const std::string &content,
 				  const std::string &embed,
 				  const std::string &ping_user_id = std::string()) const;
-	/* POST one payload to a webhook and record the created message id (so a
-	 * later edit/delete can find it; the content is re-derived, not stored). */
-	void post_one_and_record(const std::string &url, const std::string &payload,
-				 int64_t chat_id, int64_t message_id,
-				 const char *kind);
 
-	void do_text_forward(ForwardMessage fm,
-			     std::vector<DiscordWebhook> hooks);
-	void do_media_forward(int64_t chat_id, int64_t message_id, PendingMedia pm,
-			      uint64_t files_id,
-			      std::vector<DiscordWebhook> hooks);
-	void do_edit_forward(ForwardMessage fm);
-	void do_delete_forward(int64_t chat_id, int64_t message_id);
+	/* The builders of the jobs for one webhook. An edit or a delete also
+	 * covers, when @strays is set, the messages on webhooks that are not
+	 * among @hooks (any more). */
+	LaneResult build_text(const ForwardMessage &fm, const DiscordWebhook &hook,
+			      std::vector<Request> &reqs);
+	LaneResult build_media(int64_t chat_id, int64_t message_id,
+			       const PendingMedia &pm, uint64_t files_id,
+			       const DiscordWebhook &hook,
+			       std::vector<Request> &reqs);
+	void build_edit(const ForwardMessage &fm, const std::string &url,
+			const std::vector<DiscordWebhook> &hooks, bool strays,
+			std::vector<Request> &reqs);
+	void build_tombstones(int64_t chat_id, int64_t message_id,
+			      const std::string &url,
+			      const std::vector<DiscordWebhook> &hooks,
+			      bool strays, std::vector<Request> &reqs);
 	void sweep_pending_locked(int64_t now);
 
 	DB		*db_;
@@ -190,7 +239,8 @@ private:
 
 	DiscordClient	client_;
 	FileToken	token_;
-	ThreadPool	pool_;
+	WebhookLanes	lanes_;
+	std::chrono::milliseconds stop_wait_{ 20000 };
 
 	std::mutex	cache_mtx_;
 	std::unordered_map<int64_t, std::vector<DiscordWebhook>> cache_;
@@ -204,8 +254,9 @@ private:
 	std::mutex	media_mtx_;
 	std::map<std::pair<int64_t, int64_t>, PendingMedia> pending_media_;
 	/* Deleted while a post or its media could still be on the way;
-	 * under media_mtx_ too (forward_delete, on_media_stored,
-	 * post_one_and_record). */
+	 * under media_mtx_ too (forward_delete, on_media_stored, posted).
+	 * media_mtx_ is also held while a message's jobs are queued, so its
+	 * media lands behind its text and nothing of it behind its delete. */
 	RecentDeletes	recent_deletes_;
 
 	std::thread			refresh_thr_;

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <ctime>
 #include <exception>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -324,6 +325,32 @@ unsigned types_of(const std::vector<DiscordWebhook> &hooks,
 	return ~0u;
 }
 
+/* What a webhook edit sets: only the content, leaving the reply embed (and
+ * username/avatar) intact. */
+std::string edit_payload(const std::string &content)
+{
+	return "{\"content\":\"" + json_escape(content) +
+	       "\",\"allowed_mentions\":{\"parse\":[]}}";
+}
+
+LaneResult limit_of(const DiscordResponse &r)
+{
+	return { true, r.global, r.retry_after };
+}
+
+/* Whether a message on @url is the business of the job for @own: its own
+ * webhook, or with @strays any that is not among @hooks. */
+bool covers(const std::string &own, const std::vector<DiscordWebhook> &hooks,
+	    bool strays, const std::string &url)
+{
+	if (url == own)
+		return true;
+	return strays && std::none_of(hooks.begin(), hooks.end(),
+				      [&url](const DiscordWebhook &w) {
+					      return w.webhook_url == url;
+				      });
+}
+
 /* Keep the webhooks that forward content of `type`. */
 std::vector<DiscordWebhook> hooks_taking(std::vector<DiscordWebhook> hooks,
 					 unsigned type)
@@ -343,7 +370,7 @@ DiscordForwarder::DiscordForwarder(DB *db, log_hd_t *l, size_t threads,
 				   std::string public_url,
 				   const std::string &web_app_key)
 	: db_(db), l_(l), refresh_secs_(refresh_secs < 1 ? 1 : refresh_secs),
-	  public_url_(std::move(public_url)), pool_(threads, queue_cap, l)
+	  public_url_(std::move(public_url)), lanes_(threads, queue_cap, l)
 {
 	DiscordClient::global_init();
 	if (!public_url_.empty() && public_url_.back() == '/')
@@ -382,7 +409,14 @@ void DiscordForwarder::stop(void)
 	wake_cv_.notify_all();
 	if (refresh_thr_.joinable())
 		refresh_thr_.join();
-	pool_.shutdown();
+	const size_t queued = lanes_.size();
+	if (queued)
+		pr_info(l_, "discord: stopping; sending %zu queued job(s) for up"
+			" to %lld ms", queued, (long long)stop_wait_.count());
+	const size_t dropped = lanes_.shutdown(stop_wait_);
+	if (dropped)
+		pr_warn(l_, "discord: stopped with %zu queued job(s) unsent",
+			dropped);
 	started_ = false;
 }
 
@@ -393,6 +427,14 @@ std::vector<DiscordWebhook> DiscordForwarder::webhooks_for(int64_t chat_id)
 	if (it == cache_.end())
 		return {};
 	return it->second;
+}
+
+bool DiscordForwarder::still_enabled(int64_t chat_id, const std::string &url)
+{
+	for (const auto &w : webhooks_for(chat_id))
+		if (w.webhook_url == url)
+			return true;
+	return false;
 }
 
 void DiscordForwarder::reload(void)
@@ -462,6 +504,9 @@ void DiscordForwarder::refresh_loop(void)
 			break;
 		lk.unlock();
 		reload();
+		const size_t queued = lanes_.size();
+		if (queued)
+			pr_info(l_, "discord: %zu job(s) queued", queued);
 		lk.lock();
 	}
 }
@@ -637,7 +682,7 @@ std::string DiscordForwarder::reply_embed(const ReplyInfo &ri,
 	 * for a mention inside an embed -- verified against the API: the same
 	 * id in an embed description comes back with an empty `mentions` array,
 	 * while in `content` with an explicit allowance it resolves. So the
-	 * mention lives in the message content (post_reply_preview) and the
+	 * mention lives in the message content (add_reply_preview) and the
 	 * embed carries only the quoted text.
 	 */
 	if (!ri.snippet.empty())
@@ -647,7 +692,7 @@ std::string DiscordForwarder::reply_embed(const ReplyInfo &ri,
 }
 
 DiscordForwarder::WebhookInfo
-DiscordForwarder::webhook_info(const std::string &webhook_url)
+DiscordForwarder::webhook_info(const std::string &webhook_url, LaneResult &lr)
 {
 	{
 		std::lock_guard<std::mutex> lk(webhook_info_mtx_);
@@ -658,6 +703,10 @@ DiscordForwarder::webhook_info(const std::string &webhook_url)
 
 	WebhookInfo wi;
 	DiscordResponse r = client_.get(webhook_url);
+	if (r.limited()) {
+		lr = limit_of(r);
+		return wi;
+	}
 	if (!r.ok()) {
 		/* Transient failure: don't cache, so it is retried next time. */
 		pr_warn(l_, "discord: webhook info GET failed (status=%ld)", r.status);
@@ -674,7 +723,8 @@ DiscordForwarder::webhook_info(const std::string &webhook_url)
 
 std::string DiscordForwarder::reply_jump_url(const std::string &webhook_url,
 					     int64_t reply_chat_id,
-					     int64_t reply_msg_id)
+					     int64_t reply_msg_id,
+					     LaneResult &lr)
 {
 	/* The replied message's Discord id in this same webhook's channel. */
 	std::string msg_id;
@@ -697,16 +747,19 @@ std::string DiscordForwarder::reply_jump_url(const std::string &webhook_url,
 	if (msg_id.empty())
 		return std::string(); /* replied message wasn't forwarded here */
 
-	WebhookInfo wi = webhook_info(webhook_url);
+	WebhookInfo wi = webhook_info(webhook_url, lr);
 	if (!wi.ok())
 		return std::string();
 	return "https://discord.com/channels/" + wi.guild_id + "/" +
 	       wi.channel_id + "/" + msg_id;
 }
 
-void DiscordForwarder::post_reply_preview(const std::string &webhook_url,
-					  const Sender &s, const ReplyInfo &ri)
+LaneResult DiscordForwarder::add_reply_preview(const std::string &webhook_url,
+					       const Sender &s,
+					       const ReplyInfo &ri,
+					       std::vector<Request> &reqs)
 {
+	LaneResult lr;
 	/* Own message, empty content + the reply embed, so the caller's next
 	 * post to the same webhook lands below it. Not tracked: it mirrors
 	 * another, still-present message. Jump link is per-channel. */
@@ -715,7 +768,10 @@ void DiscordForwarder::post_reply_preview(const std::string &webhook_url,
 	const std::string jump =
 		!ri.jump_url.empty()
 			? ri.jump_url
-			: reply_jump_url(webhook_url, ri.chat_id, ri.message_id);
+			: reply_jump_url(webhook_url, ri.chat_id, ri.message_id,
+					 lr);
+	if (lr.limited)
+		return lr;
 	std::string embed = reply_embed(ri, jump);
 	/*
 	 * The mention is the content of this preview message, which is what
@@ -728,16 +784,17 @@ void DiscordForwarder::post_reply_preview(const std::string &webhook_url,
 	 * double-notify: no origin row means no author to ping at all.
 	 */
 	std::string ping = ri.mention_user_id;
-	if (!ri.origin_channel_id.empty() &&
-	    webhook_info(webhook_url).channel_id != ri.origin_channel_id)
-		ping.clear();
-	DiscordResponse r = client_.post_json(webhook_url,
-		build_payload(s, ri.mention, embed, ping));
-	if (!r.ok()) {
-		std::string detail = r.status ? r.body.substr(0, 200) : r.error;
-		pr_warn(l_, "discord: reply preview POST failed (status=%ld): %s",
-			r.status, detail.c_str());
+	if (!ri.origin_channel_id.empty()) {
+		const WebhookInfo wi = webhook_info(webhook_url, lr);
+		if (lr.limited)
+			return lr;
+		if (wi.channel_id != ri.origin_channel_id)
+			ping.clear();
 	}
+	reqs.push_back({ Request::Op::Preview, webhook_url,
+			 build_payload(s, ri.mention, embed, ping), "",
+			 nullptr });
+	return lr;
 }
 
 std::string DiscordForwarder::build_payload(const Sender &s,
@@ -769,49 +826,111 @@ std::string DiscordForwarder::build_payload(const Sender &s,
 	return p;
 }
 
-void DiscordForwarder::post_one_and_record(const std::string &url,
-					   const std::string &payload,
-					   int64_t chat_id, int64_t message_id,
-					   const char *kind)
+void DiscordForwarder::enqueue(const std::string &url, const char *what,
+			       int64_t chat_id, int64_t message_id,
+			       Builder build, bool force)
 {
-	DiscordResponse r = client_.post_json(url, payload);
-	if (!r.ok()) {
-		std::string detail = r.status ? r.body.substr(0, 200) : r.error;
-		pr_warn(l_, "discord: webhook POST failed (status=%ld): %s",
-			r.status, detail.c_str());
+	struct State {
+		Builder			build;
+		std::vector<Request>	reqs;
+		size_t			next = 0;
+		bool			built = false;
+	};
+	auto st = std::make_shared<State>();
+	st->build = std::move(build);
+	std::string label = std::string(what) + " of chat_id=" +
+			    std::to_string(chat_id) + " msg_id=" +
+			    std::to_string(message_id);
+	const bool queued = lanes_.post(url, label,
+		[this, st, chat_id, message_id] {
+			if (!st->built) {
+				st->reqs.clear();
+				LaneResult r = st->build(st->reqs);
+				if (r.limited)
+					return r;
+				st->built = true;
+			}
+			return send(chat_id, message_id, st->reqs, st->next);
+		}, force);
+	if (!queued)
+		pr_warn(l_, "discord: %s dropped: the webhook's queue is full"
+			" or the daemon is stopping", label.c_str());
+}
+
+/* Send @reqs from @next on; a rate limited one stays the next. */
+LaneResult DiscordForwarder::send(int64_t chat_id, int64_t message_id,
+				  std::vector<Request> &reqs, size_t &next)
+{
+	while (next < reqs.size()) {
+		/* A copy: posted() may add to reqs. */
+		const Request rq = reqs[next];
+		const bool post = rq.op == Request::Op::Preview ||
+				  rq.op == Request::Op::Post;
+		DiscordResponse r =
+			post ? client_.post_json(rq.url, rq.payload)
+			     : client_.patch_json(rq.url, rq.discord_id,
+						  rq.payload);
+		if (r.limited())
+			return limit_of(r);
+		next++;
+		if (!r.ok()) {
+			const char *name =
+				rq.op == Request::Op::Preview ? "reply preview POST"
+				: rq.op == Request::Op::Post  ? "webhook POST"
+				: rq.op == Request::Op::Edit  ? "edit PATCH"
+							      : "delete PATCH";
+			std::string detail = r.status ? r.body.substr(0, 200)
+						      : r.error;
+			pr_warn(l_, "discord: %s failed (status=%ld): %s", name,
+				r.status, detail.c_str());
+		}
+		if (rq.op == Request::Op::Post && !r.message_id.empty())
+			posted(chat_id, message_id, rq, r.message_id, reqs);
+		if (rq.op == Request::Op::Tombstone) {
+			/* Deletion is terminal: drop the tracking row so
+			 * nothing edits or re-tombstones the message later. */
+			try {
+				db_->deleteSentMessage(chat_id, message_id,
+						       rq.discord_id);
+			} catch (const std::exception &e) {
+				pr_warn(l_, "discord: delete tracking row"
+					" failed: %s", e.what());
+			}
+		}
+	}
+	return {};
+}
+
+/* Remember the Discord message so a later Telegram edit or delete can find
+ * it (the content is re-derived, not stored). */
+void DiscordForwarder::posted(int64_t chat_id, int64_t message_id,
+			      const Request &rq, const std::string &discord_id,
+			      std::vector<Request> &reqs)
+{
+	try {
+		db_->recordSentMessage(chat_id, message_id, rq.url, discord_id,
+				       rq.kind);
+	} catch (const std::exception &e) {
+		pr_warn(l_, "discord: record sent-message failed: %s", e.what());
 		return;
 	}
-	/* Remember the Discord message so a later Telegram edit or delete can
-	 * find it (the content is re-derived, not stored). */
-	if (!r.message_id.empty()) {
-		try {
-			db_->recordSentMessage(chat_id, message_id, url,
-					       r.message_id, kind);
-		} catch (const std::exception &e) {
-			pr_warn(l_, "discord: record sent-message failed: %s",
-				e.what());
-			return;
-		}
-		/*
-		 * The message may have been deleted while this POST was in
-		 * flight: its delete then found no row and tombstoned
-		 * nothing. forward_delete marks the message before it
-		 * queues the delete, and the row is committed before this
-		 * check, so one of the two always sees the other. Tombstone
-		 * the copy just posted.
-		 */
-		bool deleted;
-		{
-			std::lock_guard<std::mutex> lk(media_mtx_);
-			deleted = recent_deletes_.contains(chat_id, message_id,
-							   now_epoch());
-		}
-		if (deleted) {
-			pr_info(l_, "discord: chat_id=%lld msg_id=%lld was"
-				" deleted while being posted; tombstoning it",
-				(long long)chat_id, (long long)message_id);
-			do_delete_forward(chat_id, message_id);
-		}
+	/*
+	 * The message may have been deleted since this was queued. Its
+	 * tombstone job is normally right behind; but none was queued if the
+	 * chat had lost its webhooks by then. Tombstone the copy just posted;
+	 * the job then finds no row.
+	 */
+	bool deleted;
+	{
+		std::lock_guard<std::mutex> lk(media_mtx_);
+		deleted = recent_deletes_.contains(chat_id, message_id,
+						   now_epoch());
+	}
+	if (deleted) {
+		pr_info(l_, "discord: chat_id=%lld msg_id=%lld was deleted"
+			" before it was posted; tombstoning it",
+			(long long)chat_id, (long long)message_id);
+		build_tombstones(chat_id, message_id, rq.url, {}, false, reqs);
 	}
 }
 
@@ -835,10 +954,10 @@ void DiscordForwarder::forward(const ForwardMessage &fm)
 		return;
 	}
 
+	std::lock_guard<std::mutex> lk(media_mtx_);
 	if (fm.has_file) {
 		/* Remember this live media message; its file forwards once
 		 * stored (on_media_stored). Sweep stale entries opportunistically. */
-		std::lock_guard<std::mutex> lk(media_mtx_);
 		sweep_pending_locked(now_epoch());
 		pending_media_[{ fm.chat_id, fm.message_id }] = PendingMedia{
 			now_epoch() + media_ttl_, fm.sender_id,
@@ -848,61 +967,73 @@ void DiscordForwarder::forward(const ForwardMessage &fm)
 	}
 
 	/* A caption/quote (if any) is sent now; the media (if any) follows. */
-	pool_.post([this, fm, hooks] { do_text_forward(fm, hooks); });
+	for (const auto &hook : hooks)
+		enqueue(hook.webhook_url, "the text", fm.chat_id, fm.message_id,
+			[this, fm, hook](std::vector<Request> &reqs) {
+				return build_text(fm, hook, reqs);
+			});
 }
 
-void DiscordForwarder::do_text_forward(ForwardMessage fm,
-				       std::vector<DiscordWebhook> hooks)
+LaneResult DiscordForwarder::build_text(const ForwardMessage &fm,
+					const DiscordWebhook &hook,
+					std::vector<Request> &reqs)
 {
 	/*
 	 * Each webhook gets the parts its flags take, so two webhooks may get
 	 * different content. One that gets nothing here (a media message with
 	 * no caption, an empty service message, every part filtered out) but
-	 * takes the media gets the reply preview from do_media_forward, right
+	 * takes the media gets the reply preview from build_media, right
 	 * before the media, so it stays above it.
 	 */
-	std::vector<std::pair<std::string, std::string>> posts; /* url, content */
-	for (const auto &hook : hooks) {
-		std::string c = render_text_parts(fm, hook.types);
-		if (!c.empty())
-			posts.emplace_back(hook.webhook_url, std::move(c));
-	}
-	if (posts.empty())
-		return;
+	const std::string content = render_text_parts(fm, hook.types);
+	/* The queue can be long: a webhook switched off meanwhile gets no
+	 * more posts. */
+	if (content.empty() || !still_enabled(fm.chat_id, hook.webhook_url))
+		return {};
 
 	ReplyInfo ri = resolve_reply(fm);
 	Sender s = resolve_sender(fm.chat_id, fm.sender_id, fm.sender_chat_id,
 				  fm.sender_name);
 	/* Stamp the author with the reversible (cx:user:message) identifier. */
 	s.name = forwarded_author_name(s.name, fm.sender_id, fm.message_id);
-	pr_info(l_, "discord: forwarding chat_id=%lld msg_id=%lld (%s%s) to"
-		" %zu webhook(s)", (long long)fm.chat_id,
-		(long long)fm.message_id,
-		fm.kind.empty() ? "text" : fm.kind.c_str(),
-		ri.ok ? "+reply" : "", posts.size());
 
-	for (const auto &[url, content] : posts) {
-		/* The replied-message preview goes first (own message), so the reply
-		 * text lands below it -- Discord draws content above embeds, so they
-		 * cannot share one message. Jump link is per-channel. */
-		if (ri.ok)
-			post_reply_preview(url, s, ri);
-		post_one_and_record(url, build_payload(s, content, std::string()),
-				    fm.chat_id, fm.message_id, "text");
+	/* The replied-message preview goes first (own message), so the reply
+	 * text lands below it -- Discord draws content above embeds, so they
+	 * cannot share one message. Jump link is per-channel. */
+	if (ri.ok) {
+		LaneResult r = add_reply_preview(hook.webhook_url, s, ri, reqs);
+		if (r.limited)
+			return r;
 	}
+	pr_info(l_, "discord: forwarding chat_id=%lld msg_id=%lld (%s%s)",
+		(long long)fm.chat_id, (long long)fm.message_id,
+		fm.kind.empty() ? "text" : fm.kind.c_str(),
+		ri.ok ? "+reply" : "");
+	reqs.push_back({ Request::Op::Post, hook.webhook_url,
+			 build_payload(s, content, std::string()), "", "text" });
+	return {};
 }
 
 void DiscordForwarder::forward_edit(const ForwardMessage &fm)
 {
-	if (webhooks_for(fm.chat_id).empty())
-		return;
+	const std::vector<DiscordWebhook> hooks = webhooks_for(fm.chat_id);
 	/* Its original was never mirrored (see forward), so neither is this. */
-	if (is_bridge_bot(fm.sender_id))
+	if (hooks.empty() || is_bridge_bot(fm.sender_id))
 		return;
-	pool_.post([this, fm] { do_edit_forward(fm); });
+	for (size_t i = 0; i < hooks.size(); i++) {
+		const std::string &url = hooks[i].webhook_url;
+		enqueue(url, "an edit", fm.chat_id, fm.message_id,
+			[this, fm, url, hooks, i](std::vector<Request> &reqs) {
+				build_edit(fm, url, hooks, i == 0, reqs);
+				return LaneResult();
+			});
+	}
 }
 
-void DiscordForwarder::do_edit_forward(ForwardMessage fm)
+void DiscordForwarder::build_edit(const ForwardMessage &fm,
+				  const std::string &url,
+				  const std::vector<DiscordWebhook> &hooks,
+				  bool strays, std::vector<Request> &reqs)
 {
 	std::vector<SentMessage> sent;
 	try {
@@ -911,55 +1042,55 @@ void DiscordForwarder::do_edit_forward(ForwardMessage fm)
 		pr_warn(l_, "discord: edit lookup failed: %s", e.what());
 		return;
 	}
-	if (sent.empty())
-		return; /* nothing forwarded, or expired, or media-only */
 
-	pr_info(l_, "discord: editing chat_id=%lld msg_id=%lld (%zu message(s))",
-		(long long)fm.chat_id, (long long)fm.message_id, sent.size());
 	/* Each message is re-rendered with the flags of the webhook it went
 	 * to, so an edit shows only the parts that webhook takes. */
-	const std::vector<DiscordWebhook> hooks = webhooks_for(fm.chat_id);
+	const std::vector<DiscordWebhook> now = webhooks_for(fm.chat_id);
 	for (const auto &s : sent) {
+		if (!covers(url, hooks, strays, s.webhook_url))
+			continue;
 		std::string content =
-			render_text_parts(fm, types_of(hooks, s.webhook_url));
+			render_text_parts(fm, types_of(now, s.webhook_url));
 		if (content.empty())
 			continue; /* edited to empty -> leave it as-is */
-
-		/* A webhook message edit changes only content, leaving the reply
-		 * embed (and username/avatar) intact. */
-		std::string payload = "{\"content\":\"" + json_escape(content) +
-				      "\",\"allowed_mentions\":{\"parse\":[]}}";
-		DiscordResponse r = client_.patch_json(s.webhook_url,
-						       s.discord_message_id, payload);
-		if (!r.ok()) {
-			std::string detail = r.status ? r.body.substr(0, 200)
-						      : r.error;
-			pr_warn(l_, "discord: edit PATCH failed (status=%ld): %s",
-				r.status, detail.c_str());
-		}
+		reqs.push_back({ Request::Op::Edit, s.webhook_url,
+				 edit_payload(content), s.discord_message_id,
+				 nullptr });
 	}
+	if (!reqs.empty())
+		pr_info(l_, "discord: editing chat_id=%lld msg_id=%lld"
+			" (%zu message(s))", (long long)fm.chat_id,
+			(long long)fm.message_id, reqs.size());
 }
 
 void DiscordForwarder::forward_delete(int64_t chat_id, int64_t message_id)
 {
+	const std::vector<DiscordWebhook> hooks = webhooks_for(chat_id);
 	/*
-	 * Before anything is queued: the media of a deleted message is not
-	 * posted any more, and a post of it still in flight tombstones what
-	 * it posted (post_one_and_record).
+	 * Media of a deleted message is not queued any more. What is already
+	 * queued is posted and then tombstoned, as if there had been no
+	 * queue: these jobs are behind it. They are queued even in a full
+	 * lane, or the message would stay up as if never deleted.
 	 */
-	{
-		std::lock_guard<std::mutex> lk(media_mtx_);
-		pending_media_.erase({ chat_id, message_id });
-		recent_deletes_.mark(chat_id, message_id, now_epoch());
+	std::lock_guard<std::mutex> lk(media_mtx_);
+	pending_media_.erase({ chat_id, message_id });
+	recent_deletes_.mark(chat_id, message_id, now_epoch());
+	for (size_t i = 0; i < hooks.size(); i++) {
+		const std::string &url = hooks[i].webhook_url;
+		enqueue(url, "a delete", chat_id, message_id,
+			[this, chat_id, message_id, url, hooks, i]
+			(std::vector<Request> &reqs) {
+				build_tombstones(chat_id, message_id, url,
+						 hooks, i == 0, reqs);
+				return LaneResult();
+			}, true);
 	}
-	if (webhooks_for(chat_id).empty())
-		return;
-	pool_.post([this, chat_id, message_id] {
-		do_delete_forward(chat_id, message_id);
-	});
 }
 
-void DiscordForwarder::do_delete_forward(int64_t chat_id, int64_t message_id)
+void DiscordForwarder::build_tombstones(int64_t chat_id, int64_t message_id,
+					const std::string &url,
+					const std::vector<DiscordWebhook> &hooks,
+					bool strays, std::vector<Request> &reqs)
 {
 	std::vector<SentMessage> sent;
 	try {
@@ -968,6 +1099,12 @@ void DiscordForwarder::do_delete_forward(int64_t chat_id, int64_t message_id)
 		pr_warn(l_, "discord: delete lookup failed: %s", e.what());
 		return;
 	}
+	sent.erase(std::remove_if(sent.begin(), sent.end(),
+				  [&](const SentMessage &s) {
+					  return !covers(url, hooks, strays,
+							 s.webhook_url);
+				  }),
+		   sent.end());
 	if (sent.empty())
 		return; /* nothing forwarded here */
 
@@ -1004,10 +1141,10 @@ void DiscordForwarder::do_delete_forward(int64_t chat_id, int64_t message_id)
 		sent.size());
 	/* A webhook whose flags leave the text out shows no text in its
 	 * tombstone either. */
-	const std::vector<DiscordWebhook> hooks = webhooks_for(chat_id);
+	const std::vector<DiscordWebhook> now = webhooks_for(chat_id);
 	for (const auto &s : sent) {
 		const bool text_shown =
-			(types_of(hooks, s.webhook_url) & text_bit) != 0;
+			(types_of(now, s.webhook_url) & text_bit) != 0;
 		const std::string &orig = s.kind == "media" ? media_content
 					: text_shown        ? text_content
 							    : std::string();
@@ -1016,72 +1153,58 @@ void DiscordForwarder::do_delete_forward(int64_t chat_id, int64_t message_id)
 		 * is kept, the tail trimmed). orig is already discord-escaped (text)
 		 * or a bare URL (media); the "**(Deleted)**" markdown is intentional. */
 		std::string content = truncate_escaped("**(Deleted)**\n\n" + orig, 2000);
-		std::string payload = "{\"content\":\"" + json_escape(content) +
-				      "\",\"allowed_mentions\":{\"parse\":[]}}";
-		DiscordResponse r = client_.patch_json(s.webhook_url,
-						       s.discord_message_id, payload);
-		if (!r.ok()) {
-			std::string detail = r.status ? r.body.substr(0, 200)
-						      : r.error;
-			pr_warn(l_, "discord: delete PATCH failed (status=%ld): %s",
-				r.status, detail.c_str());
-		}
-	}
-	/* Deletion is terminal: drop the tracking rows so nothing edits or
-	 * re-tombstones them later. */
-	try {
-		db_->deleteSentMessages(chat_id, message_id);
-	} catch (const std::exception &e) {
-		pr_warn(l_, "discord: delete tracking rows failed: %s", e.what());
+		reqs.push_back({ Request::Op::Tombstone, s.webhook_url,
+				 edit_payload(content), s.discord_message_id,
+				 nullptr });
 	}
 }
 
 void DiscordForwarder::on_media_stored(int64_t chat_id, int64_t message_id,
 				       uint64_t files_id)
 {
-	PendingMedia pm;
-	{
-		std::lock_guard<std::mutex> lk(media_mtx_);
-		auto it = pending_media_.find({ chat_id, message_id });
-		if (it == pending_media_.end())
-			return; /* not a live message (e.g. backfill) -> ignore */
-		pm = it->second;
-		pending_media_.erase(it);
-		/* Deleted after its entry was made (forward_delete erases
-		 * the entry too; this covers a delete marked first). */
-		if (recent_deletes_.contains(chat_id, message_id,
-					     now_epoch()))
-			return;
-	}
-
-	/* Only the webhooks that take this type of media. */
-	std::vector<DiscordWebhook> hooks =
-		hooks_taking(webhooks_for(chat_id), pm.type);
-	if (hooks.empty())
+	/* Held until the jobs are queued, so a delete gets behind them. */
+	std::lock_guard<std::mutex> lk(media_mtx_);
+	auto it = pending_media_.find({ chat_id, message_id });
+	if (it == pending_media_.end())
+		return; /* not a live message (e.g. backfill) -> ignore */
+	const PendingMedia pm = it->second;
+	pending_media_.erase(it);
+	/* Deleted after its entry was made (forward_delete erases the entry
+	 * too; this covers a delete marked first). */
+	if (recent_deletes_.contains(chat_id, message_id, now_epoch()))
 		return;
 
-	pool_.post([this, chat_id, message_id, pm, files_id, hooks] {
-		do_media_forward(chat_id, message_id, pm, files_id, hooks);
-	});
+	/* Only the webhooks that take this type of media. */
+	for (const auto &hook : hooks_taking(webhooks_for(chat_id), pm.type))
+		enqueue(hook.webhook_url, "the media", chat_id, message_id,
+			[this, chat_id, message_id, pm, files_id, hook]
+			(std::vector<Request> &reqs) {
+				return build_media(chat_id, message_id, pm,
+						   files_id, hook, reqs);
+			});
 }
 
-void DiscordForwarder::do_media_forward(int64_t chat_id, int64_t message_id,
-					PendingMedia pm, uint64_t files_id,
-					std::vector<DiscordWebhook> hooks)
+LaneResult DiscordForwarder::build_media(int64_t chat_id, int64_t message_id,
+					 const PendingMedia &pm,
+					 uint64_t files_id,
+					 const DiscordWebhook &hook,
+					 std::vector<Request> &reqs)
 {
+	if (!still_enabled(chat_id, hook.webhook_url))
+		return {};
 	std::optional<FileInfo> fi;
 	try {
 		fi = db_->getFileInfo(files_id);
 	} catch (const std::exception &e) {
 		pr_warn(l_, "discord: file lookup failed: %s", e.what());
-		return;
+		return {};
 	}
 	if (!fi || !fi->on_disk)
-		return; /* no servable bytes (too large / metadata only) */
+		return {}; /* no servable bytes (too large / metadata only) */
 
 	std::string url = media_url(files_id);
 	if (url.empty())
-		return; /* no public URL configured */
+		return {}; /* no public URL configured */
 
 	Sender s = resolve_sender(chat_id, pm.sender_id, pm.sender_chat_id,
 				  pm.sender_name);
@@ -1089,23 +1212,27 @@ void DiscordForwarder::do_media_forward(int64_t chat_id, int64_t message_id,
 	s.name = forwarded_author_name(s.name, pm.sender_id, message_id);
 
 	/* If this media is a reply with no caption, its preview was not posted by
-	 * do_text_forward; post it here, right before the media, so it stays
+	 * build_text; add it here, right before the media, so it stays
 	 * above it. (A captioned reply already showed the preview in the text
-	 * message.) Posting both from this one task keeps them ordered.
+	 * message.) Both being requests of this one job keeps them ordered.
 	 *
 	 * A webhook that does not take text never got the caption, nor the
 	 * preview that goes with it, so it is owed the preview here too. */
-	auto preview_due = [&pm](const DiscordWebhook &w) {
-		return !pm.has_caption || !(w.types & FWD_TEXT);
-	};
-	ReplyInfo ri;
-	if (pm.reply_to_msg_id != 0 &&
-	    std::any_of(hooks.begin(), hooks.end(), preview_due)) {
+	const bool preview_due = !pm.has_caption || !(hook.types & FWD_TEXT);
+	bool replied = false;
+	if (pm.reply_to_msg_id != 0 && preview_due) {
 		ForwardMessage q{};
 		q.chat_id = chat_id;
 		q.reply_to_chat_id = pm.reply_to_chat_id;
 		q.reply_to_msg_id = pm.reply_to_msg_id;
-		ri = resolve_reply(q);
+		const ReplyInfo ri = resolve_reply(q);
+		replied = ri.ok;
+		if (ri.ok) {
+			LaneResult r = add_reply_preview(hook.webhook_url, s,
+							 ri, reqs);
+			if (r.limited)
+				return r;
+		}
 	}
 
 	std::string content, embed;
@@ -1115,17 +1242,12 @@ void DiscordForwarder::do_media_forward(int64_t chat_id, int64_t message_id,
 	else
 		content = url; /* video auto-embeds; documents render as a link */
 
-	pr_info(l_, "discord: forwarding media chat_id=%lld (%s%s) to %zu webhook(s)",
-		(long long)chat_id, fi->file_type.c_str(),
-		ri.ok ? "+reply" : "", hooks.size());
-	for (const auto &w : hooks) {
-		const std::string &hook = w.webhook_url;
-
-		if (ri.ok && preview_due(w))
-			post_reply_preview(hook, s, ri);
-		post_one_and_record(hook, build_payload(s, content, embed),
-				    chat_id, message_id, "media");
-	}
+	pr_info(l_, "discord: forwarding media chat_id=%lld msg_id=%lld (%s%s)",
+		(long long)chat_id, (long long)message_id,
+		fi->file_type.c_str(), replied ? "+reply" : "");
+	reqs.push_back({ Request::Op::Post, hook.webhook_url,
+			 build_payload(s, content, embed), "", "media" });
+	return {};
 }
 
 void DiscordForwarder::sweep_pending_locked(int64_t now)

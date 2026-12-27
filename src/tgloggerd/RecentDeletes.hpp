@@ -13,17 +13,17 @@ namespace tgloggerd {
 
 /*
  * Telegram messages deleted in the last kTtl seconds, so the Discord
- * forwarder can tell that a post it has just made, or media it is about to
- * post, belongs to a deleted message: a delete can run while the post's
- * POST is still in flight (it then finds no row to tombstone), and media
- * is posted when its file is stored, which can be after the delete.
+ * forwarder can tell that media it is about to queue, or a post it has just
+ * made, belongs to a deleted message: media is queued when its file is
+ * stored, which can be after the delete. A post queued before the delete
+ * needs no entry however long it waits: the tombstone follows it in the
+ * same webhook's queue.
  *
  * Not thread-safe: DiscordForwarder holds media_mtx_ around every call.
  */
 class RecentDeletes {
 public:
-	/* Long enough for a post queued behind slow ones (each try of a
-	 * webhook call can take 15 s, with retries and rate limits). */
+	/* Far longer than media of a live message is waited for. */
 	static constexpr int64_t kTtl = 3600;
 
 	void mark(int64_t chat_id, int64_t message_id, int64_t now)
