@@ -37,6 +37,7 @@ with **both** slugs, **source first, then destination**:
 |----------------------------------|---------------------------------------------|
 | `telegram_discord_webhooks`      | config: mirror a Telegram chat → Discord     |
 | `telegram_discord_sent_messages` | what that forwarder posted into Discord      |
+| `telegram_discord_queue`         | what that forwarder has yet to send          |
 | `discord_telegram_routes`        | config: mirror a Discord channel → Telegram  |
 | `discord_telegram_sent_messages` | what that forwarder sent into Telegram       |
 

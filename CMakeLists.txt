@@ -140,6 +140,8 @@ add_executable(tgloggerd
 	src/tgloggerd/DiscordForwarder.hpp
 	src/tgloggerd/WebhookLanes.cpp
 	src/tgloggerd/WebhookLanes.hpp
+	src/tgloggerd/DiscordJournal.cpp
+	src/tgloggerd/DiscordJournal.hpp
 	src/tgloggerd/ForwardFilter.cpp
 	src/tgloggerd/ForwardFilter.hpp
 	src/tgloggerd/StoragePath.hpp
@@ -578,6 +580,17 @@ add_executable(webhook_lanes_test EXCLUDE_FROM_ALL
 target_include_directories(webhook_lanes_test PRIVATE src)
 target_compile_options(webhook_lanes_test PRIVATE -Wall -Wextra)
 target_link_libraries(webhook_lanes_test PRIVATE Threads::Threads)
+
+# How the Discord forwarder's unfinished jobs are stored
+# (DiscordJournal.hpp), over a fake table; not part of the default build:
+#   cmake --build build --target discord_journal_test && build/discord_journal_test
+add_executable(discord_journal_test EXCLUDE_FROM_ALL
+	src/tgloggerd/tests/discord_journal_test.cpp
+	src/tgloggerd/DiscordJournal.cpp
+	src/tgloggerd/helpers/log.c)
+target_include_directories(discord_journal_test PRIVATE src)
+target_compile_options(discord_journal_test PRIVATE -Wall -Wextra)
+target_link_libraries(discord_journal_test PRIVATE Threads::Threads)
 
 # The Discord forwarder under rate limits, posting to a stand-in for
 # Discord on loopback, against a throwaway MySQL with every migration
