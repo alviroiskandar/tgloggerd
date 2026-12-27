@@ -213,8 +213,9 @@ export function useZoom({ stage, img, resetKey }: { stage: HTMLElement | null; i
 		const on = (e: WheelEvent) => {
 			e.preventDefault();
 			// Classified also while nothing zooms: a gesture begun while the
-			// photo loads keeps its kind.
-			const kind = classifyWheel(wheel.current, e, Date.now());
+			// photo loads keeps its kind. By the event's own clock: a page
+			// busy in the middle of a gesture is not a pause in it.
+			const kind = classifyWheel(wheel.current, e, e.timeStamp);
 			const m = measure();
 			if (!m) return;
 			const v = live.current;

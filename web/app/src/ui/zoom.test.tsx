@@ -124,10 +124,11 @@ function shown(img: HTMLElement) {
 	const m = /translate\((-?[\d.e-]+)px, (-?[\d.e-]+)px\) scale\(([\d.e-]+)\)/.exec(img.style.transform);
 	return m ? { s: Number(m[3]), x: Number(m[1]), y: Number(m[2]) } : FITTED;
 }
-// happy-dom's WheelEvent takes no modifier keys or position: set here.
-function wheel(el: Element, o: { deltaY?: number; deltaX?: number; deltaMode?: number; ctrlKey?: boolean; clientX?: number; clientY?: number }) {
+// happy-dom's WheelEvent takes no modifier keys, position or time: set
+// here, the time to now unless `t` says when it happened.
+function wheel(el: Element, o: { t?: number; deltaY?: number; deltaX?: number; deltaMode?: number; ctrlKey?: boolean; clientX?: number; clientY?: number }) {
 	const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaMode: o.deltaMode ?? 0, deltaX: o.deltaX ?? 0, deltaY: o.deltaY ?? 0 });
-	for (const [k, v] of Object.entries({ ctrlKey: o.ctrlKey ?? false, clientX: o.clientX ?? 500, clientY: o.clientY ?? 400 })) Object.defineProperty(e, k, { value: v });
+	for (const [k, v] of Object.entries({ timeStamp: o.t ?? Date.now(), ctrlKey: o.ctrlKey ?? false, clientX: o.clientX ?? 500, clientY: o.clientY ?? 400 })) Object.defineProperty(e, k, { value: v });
 	let r = true;
 	act(() => { r = el.dispatchEvent(e); });
 	return r;
@@ -164,6 +165,23 @@ describe('useZoom', () => {
 		const after = shown(img);
 		expect(after.s).toBe(before.s);
 		expect(after.y).toBeLessThan(before.y);
+	});
+
+	it('keeps panning by a flick the page was too busy to handle in time, and tells a pause handled late', () => {
+		vi.useFakeTimers();
+		const { stage, img } = mount();
+		fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+		const s = shown(img).s;
+		// 16 ms apart; the page is busy for 400 ms before the fourth.
+		[4, 20, 60, 120, 110, 60].forEach((deltaY, k) => {
+			if (k === 3) vi.advanceTimersByTime(400);
+			wheel(stage, { deltaY, t: 1000 + 16 * k });
+		});
+		expect(shown(img).s).toBe(s);
+		expect(shown(img).y).toBeLessThan(0);
+		// A notch after a real pause zooms, though handled right after.
+		wheel(stage, { deltaY: -100, t: 1080 + WHEEL_PAUSE_MS + 1 });
+		expect(shown(img).s).toBeCloseTo(s * ZOOM_STEP);
 	});
 
 	it('zooms by Ctrl+wheel always, and keeps a wheel from the page also when nothing zooms', () => {
