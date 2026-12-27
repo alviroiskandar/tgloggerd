@@ -313,8 +313,8 @@ int TgLoggerd::start(void)
 		 file_threads, queue_max);
 
 	/*
-	 * Discord forwarder: its own pool so slow/blocked webhook POSTs never
-	 * back-pressure the DB writer serial_. Refresh interval controls how
+	 * Discord forwarder: its own threads and queues so slow/blocked webhook
+	 * POSTs never back-pressure the DB writer serial_. Refresh interval controls how
 	 * quickly web-UI changes to telegram_discord_webhooks take effect.
 	 */
 	size_t discord_threads = (size_t)atoi(env("TG_DISCORD_THREADS", "2").c_str());
@@ -331,6 +331,8 @@ int TgLoggerd::start(void)
 	discord_ = std::make_unique<DiscordForwarder>(db_.get(), l_,
 			discord_threads, discord_queue, discord_refresh,
 			discord_public_url, web_app_key);
+	discord_->setStopWait(std::chrono::seconds(strtol(
+		env("TG_DISCORD_STOP_SECS", "20").c_str(), nullptr, 10)));
 	discord_->start();
 	pr_debug(l_, "discord: threads=%zu queue=%zu refresh=%ds",
 		 discord_threads, discord_queue, discord_refresh);
@@ -1513,7 +1515,8 @@ int TgLoggerd::start(void)
 	 *    serial_, then the event, bot-watch and Discord workers.
 	 *
 	 * Every phase is bounded (TG_STOP_USERS_SECS, TG_STOP_CLOSE_SECS,
-	 * and TG_STOP_DB_WAIT_SECS for a database that is down).
+	 * TG_DISCORD_STOP_SECS, and TG_STOP_DB_WAIT_SECS for a database
+	 * that is down).
 	 */
 	ShutdownSteps steps;
 	steps.pump = [this] { tdlib_->loop(1); };
@@ -1543,7 +1546,8 @@ int TgLoggerd::start(void)
 		bot_watch_->stop();
 		events_->stop();
 		/* No more forward() calls arrive: stop the refresh thread and
-		 * drain the webhook POSTs in flight. */
+		 * go on with the queued webhook requests for at most
+		 * TG_DISCORD_STOP_SECS. */
 		if (discord_)
 			discord_->stop();
 	};

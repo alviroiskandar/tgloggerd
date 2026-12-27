@@ -953,12 +953,14 @@ std::optional<MessageForward> DB::getMessageForward(int64_t chat_id,
 	return mf;
 }
 
-void DB::deleteSentMessages(int64_t chat_id, int64_t message_id)
+void DB::deleteSentMessage(int64_t chat_id, int64_t message_id,
+			   const std::string &discord_message_id)
 {
 	db_.execute(
 		"DELETE FROM telegram_discord_sent_messages "
-		"WHERE telegram_chat_id = ? AND telegram_message_id = ?",
-		{ chat_id, message_id });
+		"WHERE telegram_chat_id = ? AND telegram_message_id = ? "
+		"AND message_id = ?",
+		{ chat_id, message_id, discord_message_id });
 }
 
 void DB::recordTextHistory(mysql::Transaction &tx, const char *table,

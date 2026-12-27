@@ -146,3 +146,33 @@ length header. base64url (`-` `_` instead of `+` `/`) is also available if the
 standard `+`/`/` characters are ever undesirable in a display name; it is the
 same length. Neither is used today because the readable form is already well
 under Discord's limit.
+
+# Rate limits and order
+
+Discord limits how fast a webhook may post, and answers 429 with the time to
+wait when it is exceeded. A busy chat, whose replies cost two posts each,
+reaches the limit in bursts.
+
+Each webhook has its own queue in the daemon (`src/tgloggerd/WebhookLanes.hpp`),
+and everything sent through the webhook goes through it: posts, reply previews,
+edits and the `(Deleted)` tombstones.
+
+- **Nothing is given up on because of a rate limit.** The request at the head of
+  the queue is sent again after the wait Discord asked for, as often as it takes.
+  An answer that names no time is retried after 1 s, doubling up to 60 s.
+- **Order is kept.** One request of a webhook is under way at a time, so
+  messages arrive in the order Telegram had them, and an edit or a delete of a
+  message still queued follows its post.
+- **A limited webhook holds up only itself.** Waiting takes no worker thread
+  (`TG_DISCORD_THREADS`, shared by all webhooks). A limit Discord marks as
+  global holds all of them.
+- **The queue is bounded** by `TG_DISCORD_QUEUE_MAX` jobs per webhook. A full
+  one drops new posts and edits, with a warning in the log, rather than block
+  the thread that handles Telegram's updates. Tombstones are still queued.
+- **A webhook that is switched off** gets no more of the posts queued for it.
+- **The queue is in memory.** When the daemon stops it goes on sending for up to
+  `TG_DISCORD_STOP_SECS`, then drops the rest and logs, per webhook, how many
+  jobs and the first and last message. After a crash the queue is lost.
+
+Only a 429 is retried. After a transport error or a 5xx the post may have gone
+through, and sending it again could show it twice.

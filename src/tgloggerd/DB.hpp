@@ -621,8 +621,10 @@ public:
 	std::vector<SentMessage> getSentMessages(int64_t chat_id,
 						 int64_t message_id,
 						 const char *kind);
-	/* Drop the tracking rows for a message (after it is deleted/tombstoned). */
-	void deleteSentMessages(int64_t chat_id, int64_t message_id);
+	/* Drop the tracking row of one Discord message (after it is
+	 * tombstoned); the copies on other webhooks keep theirs. */
+	void deleteSentMessage(int64_t chat_id, int64_t message_id,
+			       const std::string &discord_message_id);
 
 	/*
 	 * Insert or update a user together with its usernames, atomically.

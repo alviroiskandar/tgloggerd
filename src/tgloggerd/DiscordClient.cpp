@@ -6,11 +6,9 @@
 
 #include <curl/curl.h>
 
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <thread>
 
 namespace tgloggerd {
 
@@ -59,6 +57,16 @@ double parse_retry_after(const std::string &body)
 	if (p == std::string::npos)
 		return 0.0;
 	return std::atof(body.c_str() + p + 1);
+}
+
+/* Whether a 429 JSON body says "global": true. */
+bool is_global_limit(const std::string &body)
+{
+	size_t p = body.find("\"global\"");
+	if (p == std::string::npos)
+		return false;
+	p = body.find_first_not_of(" \t\r\n:", p + 8);
+	return p != std::string::npos && body.compare(p, 4, "true") == 0;
 }
 
 /* The message id from a Discord message JSON: the first top-level "id":"..."
@@ -123,31 +131,21 @@ DiscordResponse DiscordClient::request(const char *method,
 		r.status = code;
 		if (r.ok())
 			r.message_id = extract_message_id(r.body);
+		if (r.limited()) {
+			/* The body has the decimals; an answer from a proxy
+			 * in front of Discord may have only the header. */
+			r.retry_after = parse_retry_after(r.body);
+			curl_off_t secs = 0;
+			if (!(r.retry_after > 0.0) &&
+			    curl_easy_getinfo(curl, CURLINFO_RETRY_AFTER,
+					      &secs) == CURLE_OK && secs > 0)
+				r.retry_after = (double)secs;
+			r.global = is_global_limit(r.body);
+		}
 	}
 
 	curl_slist_free_all(hdrs);
 	curl_easy_cleanup(curl);
-	return r;
-}
-
-DiscordResponse DiscordClient::with_retry(const char *method,
-					  const std::string &url,
-					  const std::string &json_body)
-{
-	DiscordResponse r;
-	for (int attempt = 0; attempt < 4; attempt++) {
-		r = request(method, url, json_body);
-		if (r.status != 429)
-			return r;
-
-		double wait = parse_retry_after(r.body);
-		if (wait <= 0.0)
-			wait = 1.0;
-		if (wait > 10.0)
-			wait = 10.0;
-		std::this_thread::sleep_for(
-			std::chrono::milliseconds((int)(wait * 1000) + 50));
-	}
 	return r;
 }
 
@@ -157,20 +155,20 @@ DiscordResponse DiscordClient::post_json(const std::string &url,
 	/* ?wait=true so the created message id is returned (for later edits). */
 	std::string u = url +
 		(url.find('?') == std::string::npos ? "?wait=true" : "&wait=true");
-	return with_retry("POST", u, json_body);
+	return request("POST", u, json_body);
 }
 
 DiscordResponse DiscordClient::patch_json(const std::string &webhook_url,
 					  const std::string &message_id,
 					  const std::string &json_body)
 {
-	return with_retry("PATCH", webhook_url + "/messages/" + message_id,
-			  json_body);
+	return request("PATCH", webhook_url + "/messages/" + message_id,
+		       json_body);
 }
 
 DiscordResponse DiscordClient::get(const std::string &url)
 {
-	return with_retry("GET", url, std::string());
+	return request("GET", url, std::string());
 }
 
 } /* namespace tgloggerd */
