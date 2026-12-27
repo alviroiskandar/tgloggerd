@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { KeyRound, MailCheck, Send, TriangleAlert, CircleCheck } from 'lucide-react';
 import { ThemeButton } from '../ui/Shell.tsx';
-import { PasswordInput } from '../ui/forms.tsx';
+import { Field, PasswordInput } from '../ui/forms.tsx';
 import { Link } from '../nav.tsx';
 import { loginToken } from '../api/auth.ts';
 import { ApiError, api, ok } from '../api/client.ts';
@@ -87,7 +87,7 @@ function ForgotPassword({ page }: { page: PageData<NoProps> }) {
 				<Done>If that account has a verified email address, a link is on its way. It works once and expires; check your spam folder if it does not arrive.</Done>
 			) : (
 				<>
-					<label className="a-field"><span className="a-field-label">Username or email address</span><input name="username" autoComplete="username" autoFocus required /></label>
+					<Field label="Username or email address"><input name="username" autoComplete="username" autoFocus required /></Field>
 					<button className="a-btn a-btn-primary a-wide" disabled={busy || !csrf}><Send size={15} />{busy ? 'Sending...' : 'Send the link'}</button>
 				</>
 			)}
@@ -124,8 +124,8 @@ function SetPassword({ page }: { page: PageData<NoProps> }) {
 				</>
 			) : token && (
 				<>
-					<label className="a-field"><span className="a-field-label">New password</span><PasswordInput name="new_password" what="new password" autoComplete="new-password" minLength={8} autoFocus required /><span className="a-field-hint">At least 8 characters. A long passphrase is best.</span></label>
-					<label className="a-field"><span className="a-field-label">New password again</span><PasswordInput name="confirm_password" what="new password again" autoComplete="new-password" minLength={8} required /></label>
+					<Field label="New password" hint="At least 8 characters. A long passphrase is best."><PasswordInput name="new_password" what="new password" autoComplete="new-password" minLength={8} autoFocus required /></Field>
+					<Field label="New password again"><PasswordInput name="confirm_password" what="new password again" autoComplete="new-password" minLength={8} required /></Field>
 					<button className="a-btn a-btn-primary a-wide" disabled={busy}><KeyRound size={15} />{busy ? 'Saving...' : 'Set password'}</button>
 				</>
 			)}
