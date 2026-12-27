@@ -202,12 +202,12 @@ int TgLoggerd::start(void)
 	const bool stills_on = gen_stills != "0" && gen_stills != "dry";
 	const size_t stills_conns = stills_on ? 1 : 0;
 	/* +1 over file_threads for serial_, +1 for the Discord refresh thread,
-	 * +1 for the storage janitor. */
-	std::string db_pool_def = std::to_string(file_threads + 4 + api_conns +
+	 * +1 for the Discord journal, +1 for the storage janitor. */
+	std::string db_pool_def = std::to_string(file_threads + 5 + api_conns +
 						 stills_conns);
 	size_t db_pool = (size_t)atoi(env("TG_DB_POOL", db_pool_def.c_str()).c_str());
-	if (db_pool < file_threads + 3 + api_conns + stills_conns)
-		db_pool = file_threads + 3 + api_conns + stills_conns;
+	if (db_pool < file_threads + 4 + api_conns + stills_conns)
+		db_pool = file_threads + 4 + api_conns + stills_conns;
 	db_cfg.pool_size = db_pool;
 
 	size_t queue_max = (size_t)strtoull(
@@ -332,7 +332,7 @@ int TgLoggerd::start(void)
 			discord_threads, discord_queue, discord_refresh,
 			discord_public_url, web_app_key);
 	discord_->setStopWait(std::chrono::seconds(strtol(
-		env("TG_DISCORD_STOP_SECS", "20").c_str(), nullptr, 10)));
+		env("TG_DISCORD_STOP_SECS", "3").c_str(), nullptr, 10)));
 	discord_->start();
 	pr_debug(l_, "discord: threads=%zu queue=%zu refresh=%ds",
 		 discord_threads, discord_queue, discord_refresh);
@@ -1547,7 +1547,7 @@ int TgLoggerd::start(void)
 		events_->stop();
 		/* No more forward() calls arrive: stop the refresh thread and
 		 * go on with the queued webhook requests for at most
-		 * TG_DISCORD_STOP_SECS. */
+		 * TG_DISCORD_STOP_SECS, then store the rest. */
 		if (discord_)
 			discord_->stop();
 	};

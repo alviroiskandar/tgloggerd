@@ -53,6 +53,24 @@ bool WebhookLanes::post(const std::string &key, std::string what, Job job,
 	return true;
 }
 
+void WebhookLanes::hold(void)
+{
+	std::lock_guard<std::mutex> lk(mtx_);
+	held_ = true;
+}
+
+void WebhookLanes::resume(std::vector<Item> first)
+{
+	{
+		std::lock_guard<std::mutex> lk(mtx_);
+		for (auto it = first.rbegin(); it != first.rend(); ++it)
+			lanes_[it->key].q.push_front({ std::move(it->what),
+						       std::move(it->job) });
+		held_ = false;
+	}
+	work_cv_.notify_all();
+}
+
 size_t WebhookLanes::size(void)
 {
 	std::lock_guard<std::mutex> lk(mtx_);
@@ -79,6 +97,10 @@ void WebhookLanes::run(void)
 {
 	std::unique_lock<std::mutex> lk(mtx_);
 	while (!stop_) {
+		if (held_) {
+			work_cv_.wait(lk);
+			continue;
+		}
 		/* Of the lanes ready to run, the one that waited longest. */
 		const Clock::time_point now = Clock::now();
 		Clock::time_point next = Clock::time_point::max();
@@ -158,8 +180,8 @@ size_t WebhookLanes::drop_queued_locked(void)
 		/* The head of a busy lane is still running. */
 		const size_t keep = it->second.busy ? 1 : 0;
 		if (q.size() > keep) {
-			pr_warn(l_, "discord: stopping: dropped %zu queued"
-				" job(s) of a webhook, from %s to %s",
+			pr_info(l_, "discord: stopping: %zu job(s) of a webhook"
+				" not sent, from %s to %s",
 				q.size() - keep, q[keep].what.c_str(),
 				q.back().what.c_str());
 			n += q.size() - keep;
@@ -176,7 +198,9 @@ size_t WebhookLanes::shutdown(std::chrono::milliseconds grace)
 	{
 		std::unique_lock<std::mutex> lk(mtx_);
 		draining_ = true;
-		empty_cv_.wait_for(lk, grace, [this] { return lanes_.empty(); });
+		if (!held_)
+			empty_cv_.wait_for(lk, grace,
+					   [this] { return lanes_.empty(); });
 		stop_ = true;
 		drop_queued_locked();
 	}

@@ -64,14 +64,26 @@ public:
 	bool post(const std::string &key, std::string what, Job job,
 		  bool force = false);
 
+	/* Run nothing until resume(); jobs can be posted. */
+	void hold(void);
+
+	struct Item {
+		std::string	key;
+		std::string	what;
+		Job		job;
+	};
+	/* End hold(), with @first in front of what was posted meanwhile. The
+	 * cap does not apply to them. */
+	void resume(std::vector<Item> first);
+
 	/* Jobs not finished yet, over all lanes. */
 	size_t size(void);
 
 	/*
-	 * Stop accepting jobs, go on with the queued ones for at most @grace,
-	 * then drop the rest (logged) and join the threads. A job that is
-	 * running when @grace ends is waited for. Returns how many jobs were
-	 * dropped. Idempotent.
+	 * Stop accepting jobs, go on with the queued ones for at most @grace
+	 * (not at all while held), then drop the rest (logged) and join the
+	 * threads. A job that is running when @grace ends is waited for.
+	 * Returns how many jobs were dropped. Idempotent.
 	 */
 	size_t shutdown(std::chrono::milliseconds grace);
 
@@ -107,6 +119,7 @@ private:
 	size_t				dropped_ = 0;
 	bool				draining_ = false;
 	bool				stop_ = false;
+	bool				held_ = false;
 	std::vector<std::thread>	threads_;
 };
 

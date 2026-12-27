@@ -953,6 +953,61 @@ std::optional<MessageForward> DB::getMessageForward(int64_t chat_id,
 	return mf;
 }
 
+std::vector<DiscordJob> DB::loadDiscordJobs(void)
+{
+	auto rows = db_.query(
+		"SELECT q.id, e.webhook_url, q.op, q.telegram_chat_id, "
+		"q.telegram_message_id, q.preview_done, q.payload "
+		"FROM telegram_discord_queue q "
+		"JOIN discord_endpoints e ON e.id = q.endpoint_id "
+		"ORDER BY q.id");
+	std::vector<DiscordJob> out;
+	out.reserve(rows.size());
+	for (const auto &r : rows) {
+		DiscordJob j;
+		j.id = std::stoull(r[0].value_or("0"));
+		j.webhook_url = r[1].value_or("");
+		j.op = r[2].value_or("");
+		j.chat_id = std::stoll(r[3].value_or("0"));
+		j.message_id = std::stoll(r[4].value_or("0"));
+		j.preview_done = r[5].value_or("0") != "0";
+		j.payload = r[6].value_or("");
+		out.push_back(std::move(j));
+	}
+	return out;
+}
+
+void DB::insertDiscordJobs(std::vector<DiscordJob> &jobs)
+{
+	std::vector<uint64_t> endpoints;
+	endpoints.reserve(jobs.size());
+	for (const auto &j : jobs)
+		endpoints.push_back(internEndpoint(j.webhook_url));
+	db_.transaction([&](mysql::Transaction &tx) {
+		for (size_t i = 0; i < jobs.size(); i++) {
+			DiscordJob &j = jobs[i];
+			j.id = tx.insert(
+				"INSERT INTO telegram_discord_queue "
+				"(endpoint_id, op, telegram_chat_id, "
+				"telegram_message_id, preview_done, payload) "
+				"VALUES (?, ?, ?, ?, ?, ?)",
+				{ endpoints[i], j.op, j.chat_id, j.message_id,
+				  (int64_t)j.preview_done, j.payload });
+		}
+	});
+}
+
+void DB::setDiscordJobPreviewDone(uint64_t id)
+{
+	db_.execute("UPDATE telegram_discord_queue SET preview_done = 1 "
+		    "WHERE id = ?", { id });
+}
+
+void DB::deleteDiscordJob(uint64_t id)
+{
+	db_.execute("DELETE FROM telegram_discord_queue WHERE id = ?", { id });
+}
+
 void DB::deleteSentMessage(int64_t chat_id, int64_t message_id,
 			   const std::string &discord_message_id)
 {

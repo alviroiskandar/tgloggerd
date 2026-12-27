@@ -141,6 +141,28 @@ int main(void)
 		      "runs them all, in order, and does not sit out its bound");
 	}
 
+	printf("held lanes:\n");
+	{
+		WebhookLanes l(2, 1, log);
+		Trace t;
+		auto job = [&t](const char *s) {
+			return [&t, s] { t.add(s); return LaneResult{}; };
+		};
+		l.hold();
+		l.post("a", "a3", job("3"));
+		std::this_thread::sleep_for(milliseconds(50));
+		CHECK(t.get().empty() && l.size() == 1, "run nothing");
+		l.resume({ { "a", "a1", job("1") }, { "a", "a2", job("2") } });
+		CHECK(wait_empty(l) && t.get() == "123",
+		      "go on with the resumed jobs first, past the cap");
+		l.hold();
+		l.post("a", "a4", job("4"));
+		const auto t0 = Clock::now();
+		CHECK(l.shutdown(milliseconds(5000)) == 1 &&
+		      ms_since(t0) < 2000 && t.get() == "123",
+		      "do not wait or run at a stop");
+	}
+
 	printf("a job that throws:\n");
 	{
 		WebhookLanes l(1, 0, log);

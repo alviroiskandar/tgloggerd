@@ -170,9 +170,30 @@ edits and the `(Deleted)` tombstones.
   one drops new posts and edits, with a warning in the log, rather than block
   the thread that handles Telegram's updates. Tombstones are still queued.
 - **A webhook that is switched off** gets no more of the posts queued for it.
-- **The queue is in memory.** When the daemon stops it goes on sending for up to
-  `TG_DISCORD_STOP_SECS`, then drops the rest and logs, per webhook, how many
-  jobs and the first and last message. After a crash the queue is lost.
+- **The queue survives a restart**, as described below.
 
 Only a 429 is retried. After a transport error or a 5xx the post may have gone
 through, and sending it again could show it twice.
+
+## Across a restart
+
+A job that has waited for about a second is stored in the table
+`telegram_discord_queue` until it is finished, by a thread of its own
+(`src/tgloggerd/DiscordJournal.hpp`); most jobs are sent before that and never
+get there. A job behind a stored one of the same webhook is stored at once.
+
+When the daemon stops, it goes on sending for up to `TG_DISCORD_STOP_SECS` and
+stores what is left. When it starts, it sends the stored jobs first, in order,
+and holds new ones back until it has read the table, trying again as long as the
+database refuses. Handling Telegram's updates does not wait for any of this.
+
+- **A stop loses and repeats nothing**, as long as the database can be written
+  to; otherwise the log says how many jobs were lost.
+- **A crash can repeat a request** that Discord had just accepted, or lose a job
+  that was not stored yet: one younger than about a second. If that is a
+  delete, the copy on Discord stays up without its `(Deleted)` mark.
+- **Old posts are sent late, not discarded**, however long the daemon was down.
+- **Media whose file is still downloading** has no job yet, so a restart loses
+  its post.
+- The table holds the text of messages that wait, private chats included when
+  they are forwarded. The accounts that may read the message tables can read it.

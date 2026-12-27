@@ -7,6 +7,7 @@
 
 #include <mysql/Database.hpp>
 #include <tgloggerd/ChatRecheck.hpp>
+#include <tgloggerd/DiscordJournal.hpp> /* DiscordJob */
 #include <tgloggerd/ForwardFilter.hpp>
 #include <tgloggerd/models/User.hpp>
 #include <tgloggerd/models/ContactName.hpp>
@@ -621,6 +622,16 @@ public:
 	std::vector<SentMessage> getSentMessages(int64_t chat_id,
 						 int64_t message_id,
 						 const char *kind);
+	/*
+	 * The forwarder's unfinished jobs (telegram_discord_queue), read and
+	 * written by DiscordJournal: all of them in id order; insert a batch
+	 * in one transaction, setting the ids; mark one's reply preview sent;
+	 * delete one.
+	 */
+	std::vector<DiscordJob> loadDiscordJobs(void);
+	void insertDiscordJobs(std::vector<DiscordJob> &jobs);
+	void setDiscordJobPreviewDone(uint64_t id);
+	void deleteDiscordJob(uint64_t id);
 	/* Drop the tracking row of one Discord message (after it is
 	 * tombstoned); the copies on other webhooks keep theirs. */
 	void deleteSentMessage(int64_t chat_id, int64_t message_id,
