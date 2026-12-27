@@ -179,12 +179,17 @@ func (c *Cookies) NewSession(uid uint64, username, role string, epoch uint32) Se
 // Issue sets the session cookie (session::issue) and returns its value.
 func (c *Cookies) Issue(w http.ResponseWriter, s Session) string {
 	v := c.Signer.EncodeSession(s)
-	age := c.Timeout
-	if age <= 0 {
-		age = neverMaxAge
-	}
-	http.SetCookie(w, c.cookie(SessionCookie, v, "/", age))
+	http.SetCookie(w, c.cookie(SessionCookie, v, "/", c.maxAge(s)))
 	return v
+}
+
+// maxAge is how long the browser keeps the session's cookie, in
+// seconds: until the session expires, and neverMaxAge at most.
+func (c *Cookies) maxAge(s Session) int {
+	if s.Exp == 0 {
+		return neverMaxAge
+	}
+	return int(max(1, min(s.Exp-c.now().Unix(), neverMaxAge)))
 }
 
 // Clear expires the session cookie (session::clear).
