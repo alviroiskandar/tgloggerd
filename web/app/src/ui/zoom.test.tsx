@@ -6,7 +6,7 @@
 // pointer, the zoom keys, and a click beside versus a drag from beside.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react';
 import { FITTED, MAX_ZOOM, WHEEL_PAUSE_MS, ZOOM_STEP, classifyWheel, clampView, mouseWheel, panBy, swipeOf, useBesideClick, useZoom, wheelFactor, wheelGesture, zoomAt, type Release, type Zoom } from './zoom.ts';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -133,6 +133,15 @@ function wheel(el: Element, o: { deltaY?: number; deltaX?: number; deltaMode?: n
 	return r;
 }
 const ptr = (type: 'pointerDown' | 'pointerMove' | 'pointerUp', el: Element, x: number, y: number, id = 1, target: Element = el) => fireEvent[type](target, { pointerId: id, isPrimary: id === 1, clientX: x, clientY: y });
+// A click or tap at (600, 400), let go at `t` by the event's own clock.
+function press(target: Element, t: number) {
+	const at = { pointerId: 1, isPrimary: true, clientX: 600, clientY: 400 };
+	for (const make of [createEvent.pointerDown, createEvent.pointerUp]) {
+		const e = make(target, at);
+		Object.defineProperty(e, 'timeStamp', { value: t });
+		fireEvent(target, e);
+	}
+}
 
 describe('useZoom', () => {
 	it('zooms by a mouse wheel about the cursor, and pans by a trackpad only when zoomed', () => {
@@ -276,7 +285,8 @@ describe('useZoom', () => {
 
 	it('toggles fitted and 2.5x by a double click on the photo only', () => {
 		const { stage, img } = mount();
-		const click = (target: Element, x = 600, y = 400) => { ptr('pointerDown', stage, x, y, 1, target); ptr('pointerUp', stage, x, y, 1, target); };
+		let t = 1000;
+		const click = (target: Element) => { press(target, t); t += 100; };
 		click(img);
 		expect(shown(img)).toEqual(FITTED);
 		click(img);
@@ -293,6 +303,20 @@ describe('useZoom', () => {
 		click(stage);
 		click(stage);
 		expect(shown(img)).toEqual(FITTED);
+	});
+
+	it('tells a double click by when the presses happened, not by when a busy page handled them', () => {
+		vi.useFakeTimers();
+		const { img } = mount();
+		// 100 ms apart, the second handled 900 ms after the first.
+		press(img, 1000);
+		vi.advanceTimersByTime(900);
+		press(img, 1100);
+		expect(shown(img).s).toBe(2.5);
+		// Two single clicks, handled right after each other.
+		press(img, 5000);
+		press(img, 5400);
+		expect(shown(img).s).toBe(2.5);
 	});
 });
 
