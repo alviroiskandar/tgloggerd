@@ -4,7 +4,7 @@
  */
 /*
  * discord_forwarder_db_test -- what DiscordForwarder does while Discord
- * rate limits a webhook: a real forwarder posting to a stand-in for
+ * rate limits a webhook, and across a restart: a real forwarder posting to a stand-in for
  * Discord on loopback, against a throwaway MySQL with every migration
  * applied (TGL_TEST_MYSQL_*). Skipped (exit 77) when TGL_TEST_MYSQL_HOST
  * is unset.
@@ -51,9 +51,9 @@ static std::string env(const char *k, const char *def = "")
 /*
  * Stands in for Discord. The webhook /<name> does the next `pass` requests
  * that create or edit a message, answers the `limit` after them with a 429
- * and does the others; did() is the trace of the done ones, "+text" for a
- * post ("+[image]" for one showing an image), "~text" for an edit and
- * "^text" for a reply preview quoting text.
+ * (or a 503, when @answer is one) and does the others; did() is the trace
+ * of the done ones, "+text" for a post ("+[image]" for one showing an
+ * image), "~text" for an edit and "^text" for a reply preview quoting text.
  */
 class FakeDiscord {
 public:
@@ -91,6 +91,18 @@ public:
 		limit_[name] = times;
 		answer_[name] = answer;
 	}
+	/* Take @ms for each request that is not refused. */
+	void slow(const std::string &name, int ms)
+	{
+		std::lock_guard<std::mutex> lk(m_);
+		slow_[name] = ms;
+	}
+	/* How many requests were started that are not refused. */
+	int taken(const std::string &name)
+	{
+		std::lock_guard<std::mutex> lk(m_);
+		return taken_[name];
+	}
 	std::string did(const std::string &name)
 	{
 		std::lock_guard<std::mutex> lk(m_);
@@ -121,18 +133,27 @@ private:
 		if (method == "GET")
 			return "200 OK\r\n\r\n{\"channel_id\":\"2\","
 			       "\"guild_id\":\"1\"}";
-		std::lock_guard<std::mutex> lk(m_);
+		std::unique_lock<std::mutex> lk(m_);
 		if (pass_[name] > 0) {
 			pass_[name]--;
 		} else if (limit_[name] > 0) {
 			limit_[name]--;
 			refused_[name]++;
+			if (answer_[name].compare(0, 4, "503 ") == 0)
+				return answer_[name];
 			return "429 Too Many Requests\r\n" +
 			       (answer_[name].empty()
 					? "\r\n{\"message\": \"limited\","
 					  " \"retry_after\": 0.01,"
 					  " \"global\": false}"
 					: answer_[name]);
+		}
+		taken_[name]++;
+		if (slow_[name]) {
+			const int ms = slow_[name];
+			lk.unlock();
+			std::this_thread::sleep_for(milliseconds(ms));
+			lk.lock();
 		}
 		std::string c = field(body, "content");
 		const std::string quoted = field(body, "description");
@@ -185,7 +206,8 @@ private:
 	uint16_t			port_;
 	std::thread			thr_;
 	std::mutex			m_;
-	std::map<std::string, int>	pass_, limit_, refused_;
+	std::map<std::string, int>	pass_, limit_, refused_, slow_,
+					taken_;
 	std::map<std::string, std::string> answer_, did_;
 	int				id_ = 1000;
 };
@@ -200,6 +222,8 @@ static void cleanup(mysql::Database &raw)
 		    { std::string(kPhoto) });
 	for (int64_t c : { kChatA, kChatB, kChatAB }) {
 		raw.execute("DELETE FROM telegram_discord_webhooks WHERE"
+			    " telegram_chat_id = ?", { c });
+		raw.execute("DELETE FROM telegram_discord_queue WHERE"
 			    " telegram_chat_id = ?", { c });
 		raw.execute("DELETE FROM telegram_discord_sent_messages WHERE"
 			    " telegram_chat_id = ?", { c });
@@ -222,6 +246,15 @@ static int recorded(mysql::Database &raw, int64_t chat, int64_t id)
 	auto r = raw.query("SELECT COUNT(*) FROM telegram_discord_sent_messages"
 			   " WHERE telegram_chat_id = ? AND"
 			   " telegram_message_id = ?", { chat, id });
+	return std::atoi(r[0][0]->c_str());
+}
+
+/* How many jobs of chat B are stored, those whose preview is sent only. */
+static int stored(mysql::Database &raw, bool previewed = false)
+{
+	auto r = raw.query("SELECT COUNT(*) FROM telegram_discord_queue WHERE"
+			   " telegram_chat_id = ? AND preview_done >= ?",
+			   { kChatB, (int64_t)previewed });
 	return std::atoi(r[0][0]->c_str());
 }
 
@@ -322,6 +355,7 @@ int main(void)
 	hook(raw, kChatAB, dc.url("one"));
 	hook(raw, kChatAB, dc.url("two"));
 
+	const uint64_t file = photo(raw);
 	{
 		DiscordForwarder fw(&db, log, 2, 3, 3600, "", "");
 		fw.start();
@@ -398,7 +432,6 @@ int main(void)
 		DiscordForwarder fw(&db, log, 2, 9, 3600, "http://files.test",
 				    "dGVzdCBrZXksIG5vdCBhIHNlY3JldCE=");
 		fw.start();
-		const uint64_t file = photo(raw);
 
 		printf("a photo with a caption, the webhook held:\n");
 		std::string want = dc.did("b");
@@ -484,6 +517,173 @@ int main(void)
 		fw.stop();
 		CHECK(Clock::now() - t1 < milliseconds(8000),
 		      "stop() does not sit out the limit");
+	}
+
+	/* What the last block left queued is the first thing to resume. */
+	const char *const kKey = "dGVzdCBrZXksIG5vdCBhIHNlY3JldCE=";
+	std::string want = dc.did("b");
+	printf("a start after that stop:\n");
+	CHECK(stored(raw) == 3, "finds the three jobs stored");
+	dc.limit("b", 0);
+	{
+		DiscordForwarder fw(&db, log, 2, 1, 3600, "", "");
+		fw.start();
+		CHECK(traced(dc, "b", want += "+q +q +q "),
+		      "sends them, though they are more than the cap");
+		CHECK(within(2000, [&] { return !stored(raw); }),
+		      "and forgets them");
+		fw.stop();
+	}
+
+	printf("a restart with every kind of job waiting:\n");
+	{
+		DiscordForwarder fw(&db, log, 2, 9, 3600, "http://files.test",
+				    kKey);
+		fw.setStopWait(milliseconds(100));
+		fw.start();
+		dc.limit("b", kLong, "", 1);
+		fw.forward(message(db, kChatB, 30, "r", 1));
+		ForwardMessage fm = message(db, kChatB, 31, "n\u00e9 *x*");
+		fm.entities.push_back({ 0, 2, FmtEntity::Type::Bold, "" });
+		fw.forward(fm);
+		fm = message(db, kChatB, 31, "n2");
+		fw.forward_edit(fm);
+		fw.forward(message(db, kChatB, 32, "d"));
+		fw.forward_delete(kChatB, 32);
+		fw.forward(captioned(message(db, kChatB, 33, "pic")));
+		fw.on_media_stored(kChatB, 33, file);
+		CHECK(within(4000, [&] { return stored(raw) == 7 &&
+						stored(raw, true) == 1; }),
+		      "all are stored while they wait, as a crash needs");
+		fw.stop();
+		CHECK(dc.did("b") == (want += "^b1 ") && stored(raw) == 7,
+		      "the stop sends and loses none");
+	}
+	dc.limit("b", 0);
+	{
+		DiscordForwarder fw(&db, log, 2, 9, 3600, "http://files.test",
+				    kKey);
+		fw.start();
+		CHECK(traced(dc, "b", want += "+r +**n\u00e9** \\\\*x\\\\* ~n2 +d"
+					      " ~deleted:d +pic +[image] "),
+		      "the start sends all once, in order, the preview not"
+		      " again");
+		CHECK(within(2000, [&] { return !stored(raw); }) &&
+		      recorded(raw, kChatB, 31) == 1 &&
+		      recorded(raw, kChatB, 32) == 0 &&
+		      recorded(raw, kChatB, 33) == 2, "and records it");
+
+		printf("a job left behind although its post was sent:\n");
+		dc.limit("b", kLong);
+		fw.forward(message(db, kChatB, 34, "once"));
+		within(4000, [&] { return stored(raw) == 1; });
+		raw.execute("CREATE TABLE tgl_test_queue AS SELECT * FROM"
+			    " telegram_discord_queue");
+		dc.limit("b", 0);
+		traced(dc, "b", want += "+once ");
+		within(2000, [&] { return !stored(raw); });
+		fw.stop();
+		raw.execute("INSERT INTO telegram_discord_queue SELECT * FROM"
+			    " tgl_test_queue");
+		raw.execute("DROP TABLE tgl_test_queue");
+		/* And one that cannot be read. */
+		raw.execute("INSERT INTO telegram_discord_queue (endpoint_id,"
+			    " op, telegram_chat_id, telegram_message_id,"
+			    " payload) SELECT id, 'edit', ?, 34, '{}' FROM"
+			    " discord_endpoints WHERE webhook_url = ?",
+			    { kChatB, dc.url("b") });
+	}
+	{
+		DiscordForwarder fw(&db, log, 2, 9, 3600, "", "");
+		fw.setStopWait(milliseconds(100));
+		fw.start();
+		CHECK(within(2000, [&] { return !stored(raw); }) &&
+		      dc.did("b") == want,
+		      "is not sent again; an unreadable one is dropped");
+		dc.limit("b", kLong);
+		fw.forward(message(db, kChatB, 35, "old"));
+		fw.stop();
+	}
+	dc.limit("b", 0);
+
+	printf("a start that cannot read the queue:\n");
+	raw.execute("RENAME TABLE telegram_discord_queue TO tgl_test_queue");
+	{
+		DiscordForwarder fw(&db, log, 2, 9, 3600, "", "");
+		fw.start();
+		const auto t0 = Clock::now();
+		fw.forward(message(db, kChatB, 36, "new"));
+		CHECK(Clock::now() - t0 < milliseconds(1000),
+		      "does not hold up forward()");
+		std::this_thread::sleep_for(milliseconds(1200));
+		CHECK(dc.did("b") == want, "sends nothing");
+		raw.execute("RENAME TABLE tgl_test_queue TO"
+			    " telegram_discord_queue");
+		CHECK(traced(dc, "b", want += "+old +new "),
+		      "until it can; then the stored ones first");
+		dc.limit("b", kLong);
+		fw.setStopWait(milliseconds(100));
+		fw.forward(message(db, kChatB, 37, "off"));
+		fw.stop();
+	}
+
+	printf("a stop while a stored job's request is under way:\n");
+	dc.limit("b", 0);
+	{
+		DiscordForwarder fw(&db, log, 2, 9, 3600, "", "");
+		fw.start();
+		traced(dc, "b", want += "+off ");
+		within(2000, [&] { return !stored(raw); });
+		dc.limit("b", kLong);
+		fw.forward(message(db, kChatB, 38, "late"));
+		CHECK(within(4000, [&] { return stored(raw) == 1; }),
+		      "(it is stored)");
+		dc.slow("b", 1000);
+		const int before = dc.taken("b");
+		dc.limit("b", 0);
+		within(4000, [&] { return dc.taken("b") > before; });
+		CHECK(dc.did("b") == want, "(Discord has not answered yet)");
+		fw.setStopWait(milliseconds(100));
+		fw.stop();
+		CHECK(dc.did("b") == (want += "+late ") && !stored(raw),
+		      "waits for it and forgets the job");
+		dc.slow("b", 0);
+	}
+
+	printf("a stored job that fails for another reason:\n");
+	{
+		DiscordForwarder fw(&db, log, 2, 9, 3600, "", "");
+		fw.start();
+		dc.limit("b", kLong);
+		fw.forward(message(db, kChatB, 39, "bad"));
+		within(4000, [&] { return stored(raw) == 1; });
+		dc.limit("b", 1, "503 Service Unavailable\r\n\r\n");
+		CHECK(within(4000, [&] { return !stored(raw); }),
+		      "is forgotten");
+		fw.stop();
+	}
+	{
+		DiscordForwarder fw(&db, log, 2, 9, 3600, "", "");
+		fw.start();
+		fw.forward(message(db, kChatB, 40, "after"));
+		CHECK(traced(dc, "b", want += "+after "),
+		      "and neither is sent by the next start");
+		dc.limit("b", kLong);
+		fw.setStopWait(milliseconds(100));
+		fw.forward(message(db, kChatB, 41, "off"));
+		fw.stop();
+	}
+
+	printf("a webhook switched off between stop and start:\n");
+	CHECK(stored(raw) == 1, "with one job stored");
+	raw.execute("DELETE FROM telegram_discord_webhooks WHERE"
+		    " webhook_url = ?", { dc.url("b") });
+	dc.limit("b", 0);
+	{
+		DiscordForwarder fw(&db, log, 2, 9, 3600, "", "");
+		fw.start();
+		CHECK(within(2000, [&] { return !stored(raw); }) &&
+		      dc.did("b") == want, "gets nothing, and the job is gone");
 	}
 
 	cleanup(raw);

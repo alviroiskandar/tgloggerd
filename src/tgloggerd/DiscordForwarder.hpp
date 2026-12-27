@@ -23,6 +23,7 @@
 #include "helpers/log.h"
 #include "DB.hpp" /* DiscordWebhook */
 #include "DiscordClient.hpp"
+#include "DiscordJournal.hpp"
 #include "FileToken.hpp"
 #include "WebhookLanes.hpp"
 #include "TDLib.hpp" /* ForwardMessage */
@@ -42,9 +43,9 @@ struct DiscordOrigin;
  *
  * Posts, edits and tombstones of a webhook all go through its lane, so they
  * reach Discord in the order they happened on Telegram, and a rate limited one
- * is sent again after the wait Discord asks for, however often that takes. The
- * lanes are in memory: stop() goes on sending for a bounded time, and what is
- * still queued then is lost (and logged).
+ * is sent again after the wait Discord asks for, however often that takes. Jobs
+ * that have to wait are kept in the database too (DiscordJournal), and the next
+ * start goes on with them before anything new.
  *
  * Media is deferred: a live media message is recorded,
  * and forwarded (as a Discord embed/link) once its file finishes downloading
@@ -64,7 +65,8 @@ public:
 			 const std::string &web_app_key);
 	~DiscordForwarder(void);
 
-	/* How long stop() goes on sending what is queued (default 20 s). */
+	/* How long stop() goes on sending what is queued (default 3 s) before
+	 * it stores the rest. */
 	void setStopWait(std::chrono::milliseconds w) { stop_wait_ = w; }
 
 	DiscordForwarder(const DiscordForwarder &) = delete;
@@ -159,10 +161,16 @@ private:
 	 */
 	using Builder = std::function<LaneResult(std::vector<Request> &)>;
 
-	void enqueue(const std::string &url, const char *what, int64_t chat_id,
-		     int64_t message_id, Builder build, bool force = false);
-	LaneResult send(int64_t chat_id, int64_t message_id,
+	/* Queue the job @j, whose requests @build makes. */
+	void enqueue(DiscordJob j, Builder build, bool force = false);
+	/* The lane's job for @e; ends it in the journal when it is done. */
+	WebhookLanes::Item lane_job(DiscordJournal::Ref e, Builder build);
+	LaneResult send(const DiscordJournal::Ref &e,
 			std::vector<Request> &reqs, size_t &next);
+	/* Queue the jobs an earlier run left, ahead of all others. */
+	void resume(std::vector<DiscordJournal::Ref> stored);
+	/* The builder of a stored job; throws when it cannot be read. */
+	Builder builder_of(const DiscordJob &j);
 	void posted(int64_t chat_id, int64_t message_id, const Request &rq,
 		    const std::string &discord_id, std::vector<Request> &reqs);
 
@@ -175,7 +183,8 @@ private:
 	 * so mirroring it back would show the sender their own message twice.
 	 */
 	bool is_bridge_bot(int64_t sender_id);
-	void reload(void);
+	/* False when the webhooks could not be read. */
+	bool reload(void);
 	void refresh_loop(void);
 
 	/* The replied message's author when it came from Discord: their real
@@ -240,7 +249,10 @@ private:
 	DiscordClient	client_;
 	FileToken	token_;
 	WebhookLanes	lanes_;
-	std::chrono::milliseconds stop_wait_{ 20000 };
+	DiscordJournal	journal_;
+	std::chrono::milliseconds stop_wait_{ 3000 };
+	/* The webhooks were read at least once. */
+	std::atomic<bool> hooks_known_{ false };
 
 	std::mutex	cache_mtx_;
 	std::unordered_map<int64_t, std::vector<DiscordWebhook>> cache_;

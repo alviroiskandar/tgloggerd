@@ -7,6 +7,8 @@
 #include "DB.hpp"
 #include "CompactId.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -14,6 +16,7 @@
 #include <exception>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace tgloggerd {
@@ -351,6 +354,67 @@ bool covers(const std::string &own, const std::vector<DiscordWebhook> &hooks,
 				      });
 }
 
+/* A job that waits this long is stored in the database. */
+constexpr std::chrono::milliseconds kStoreDelay{ 1000 };
+
+/* A job's payload in telegram_discord_queue. ASCII, whatever the text. */
+std::string dump(const nlohmann::json &j)
+{
+	return j.dump(-1, ' ', true, nlohmann::json::error_handler_t::replace);
+}
+
+nlohmann::json to_json(const ForwardMessage &fm)
+{
+	nlohmann::json ents = nlohmann::json::array();
+	for (const auto &e : fm.entities)
+		ents.push_back({ e.offset, e.length, (int)e.type, e.language });
+	return { { "sender_id", fm.sender_id },
+		 { "sender_chat_id", fm.sender_chat_id },
+		 { "sender_name", fm.sender_name },
+		 { "text", fm.text },
+		 { "entities", std::move(ents) },
+		 { "summary", fm.summary },
+		 { "kind", fm.kind },
+		 { "reply_to_chat_id", fm.reply_to_chat_id },
+		 { "reply_to_msg_id", fm.reply_to_msg_id },
+		 { "has_file", fm.has_file } };
+}
+
+ForwardMessage message_of(const DiscordJob &job, const nlohmann::json &j)
+{
+	ForwardMessage fm;
+	fm.chat_id = job.chat_id;
+	fm.message_id = job.message_id;
+	fm.sender_id = j.at("sender_id");
+	fm.sender_chat_id = j.at("sender_chat_id");
+	fm.sender_name = j.at("sender_name");
+	fm.text = j.at("text");
+	for (const auto &e : j.at("entities")) {
+		const int type = e.at(2);
+		if (type < 0 || type > (int)FmtEntity::Type::Other)
+			continue;
+		fm.entities.push_back({ e.at(0), e.at(1),
+					(FmtEntity::Type)type, e.at(3) });
+	}
+	fm.summary = j.at("summary");
+	fm.kind = j.at("kind");
+	fm.reply_to_chat_id = j.at("reply_to_chat_id");
+	fm.reply_to_msg_id = j.at("reply_to_msg_id");
+	fm.has_file = j.at("has_file");
+	return fm;
+}
+
+/* How the log names a job. */
+std::string label_of(const DiscordJob &j)
+{
+	const char *what = j.op == "text"   ? "the text"
+			   : j.op == "media" ? "the media"
+			   : j.op == "edit"  ? "an edit"
+					     : "a delete";
+	return std::string(what) + " of chat_id=" + std::to_string(j.chat_id) +
+	       " msg_id=" + std::to_string(j.message_id);
+}
+
 /* Keep the webhooks that forward content of `type`. */
 std::vector<DiscordWebhook> hooks_taking(std::vector<DiscordWebhook> hooks,
 					 unsigned type)
@@ -370,7 +434,21 @@ DiscordForwarder::DiscordForwarder(DB *db, log_hd_t *l, size_t threads,
 				   std::string public_url,
 				   const std::string &web_app_key)
 	: db_(db), l_(l), refresh_secs_(refresh_secs < 1 ? 1 : refresh_secs),
-	  public_url_(std::move(public_url)), lanes_(threads, queue_cap, l)
+	  public_url_(std::move(public_url)), lanes_(threads, queue_cap, l),
+	  journal_({ [this] {
+			     /* Without the webhooks, every stored post would
+			      * look like one for a webhook switched off. */
+			     if (!hooks_known_ && !reload())
+				     throw std::runtime_error(
+					     "the webhooks are not loaded");
+			     return db_->loadDiscordJobs();
+		     },
+		     [db](std::vector<DiscordJob> &j) {
+			     db->insertDiscordJobs(j);
+		     },
+		     [db](uint64_t id) { db->setDiscordJobPreviewDone(id); },
+		     [db](uint64_t id) { db->deleteDiscordJob(id); } },
+		   l, kStoreDelay)
 {
 	DiscordClient::global_init();
 	if (!public_url_.empty() && public_url_.back() == '/')
@@ -394,7 +472,12 @@ void DiscordForwarder::start(void)
 	if (started_)
 		return;
 	started_ = true;
+	/* Behind what an earlier run left: hold until that is loaded. */
+	lanes_.hold();
 	reload();
+	journal_.start([this](std::vector<DiscordJournal::Ref> stored) {
+		resume(std::move(stored));
+	});
 	refresh_thr_ = std::thread([this] { refresh_loop(); });
 }
 
@@ -413,10 +496,15 @@ void DiscordForwarder::stop(void)
 	if (queued)
 		pr_info(l_, "discord: stopping; sending %zu queued job(s) for up"
 			" to %lld ms", queued, (long long)stop_wait_.count());
-	const size_t dropped = lanes_.shutdown(stop_wait_);
-	if (dropped)
-		pr_warn(l_, "discord: stopped with %zu queued job(s) unsent",
-			dropped);
+	/* No job runs after this, so what the journal stores is final. */
+	const size_t unsent = lanes_.shutdown(stop_wait_);
+	const size_t lost = journal_.stop();
+	if (lost)
+		pr_warn(l_, "discord: %zu unsent job(s) could not be stored and"
+			" are lost", lost);
+	else if (unsent)
+		pr_info(l_, "discord: %zu unsent job(s) stored for the next"
+			" start", unsent);
 	started_ = false;
 }
 
@@ -437,14 +525,14 @@ bool DiscordForwarder::still_enabled(int64_t chat_id, const std::string &url)
 	return false;
 }
 
-void DiscordForwarder::reload(void)
+bool DiscordForwarder::reload(void)
 {
 	std::vector<DiscordWebhook> rows;
 	try {
 		rows = db_->loadDiscordWebhooks();
 	} catch (const std::exception &e) {
 		pr_error(l_, "discord: failed to load webhooks: %s", e.what());
-		return;
+		return false;
 	}
 
 	std::unordered_map<int64_t, std::vector<DiscordWebhook>> next;
@@ -480,6 +568,8 @@ void DiscordForwarder::reload(void)
 	pr_info(l_,
 		"discord: loaded %zu webhook(s) across %zu chat(s), %zu bridge bot(s)",
 		n_hooks, n_chats, n_bots);
+	hooks_known_ = true;
+	return true;
 }
 
 bool DiscordForwarder::is_bridge_bot(int64_t sender_id)
@@ -826,9 +916,21 @@ std::string DiscordForwarder::build_payload(const Sender &s,
 	return p;
 }
 
-void DiscordForwarder::enqueue(const std::string &url, const char *what,
-			       int64_t chat_id, int64_t message_id,
-			       Builder build, bool force)
+void DiscordForwarder::enqueue(DiscordJob j, Builder build, bool force)
+{
+	const std::string label = label_of(j);
+	DiscordJournal::Ref e = DiscordJournal::entry(std::move(j));
+	WebhookLanes::Item it = lane_job(e, std::move(build));
+	if (!lanes_.post(it.key, it.what, std::move(it.job), force)) {
+		pr_warn(l_, "discord: %s dropped: the webhook's queue is full"
+			" or the daemon is stopping", label.c_str());
+		return;
+	}
+	journal_.add(e);
+}
+
+WebhookLanes::Item DiscordForwarder::lane_job(DiscordJournal::Ref e,
+					      Builder build)
 {
 	struct State {
 		Builder			build;
@@ -838,27 +940,120 @@ void DiscordForwarder::enqueue(const std::string &url, const char *what,
 	};
 	auto st = std::make_shared<State>();
 	st->build = std::move(build);
-	std::string label = std::string(what) + " of chat_id=" +
-			    std::to_string(chat_id) + " msg_id=" +
-			    std::to_string(message_id);
-	const bool queued = lanes_.post(url, label,
-		[this, st, chat_id, message_id] {
-			if (!st->built) {
-				st->reqs.clear();
-				LaneResult r = st->build(st->reqs);
-				if (r.limited)
-					return r;
-				st->built = true;
+	/* Its preview was sent by an earlier run. */
+	const bool skip_preview = e->job.preview_done;
+	auto step = [this, st, e, skip_preview] {
+		if (!st->built) {
+			st->reqs.clear();
+			LaneResult r = st->build(st->reqs);
+			if (r.limited)
+				return r;
+			if (skip_preview && !st->reqs.empty() &&
+			    st->reqs[0].op == Request::Op::Preview)
+				st->reqs.erase(st->reqs.begin());
+			st->built = true;
+		}
+		return send(e, st->reqs, st->next);
+	};
+	/* However the job ends, its row has to go, or every start would run
+	 * it again. */
+	return { e->job.webhook_url, label_of(e->job), [this, step, e] {
+			LaneResult r;
+			try {
+				r = step();
+			} catch (...) {
+				journal_.ended(e);
+				throw;
 			}
-			return send(chat_id, message_id, st->reqs, st->next);
-		}, force);
-	if (!queued)
-		pr_warn(l_, "discord: %s dropped: the webhook's queue is full"
-			" or the daemon is stopping", label.c_str());
+			if (!r.limited)
+				journal_.ended(e);
+			return r;
+		} };
+}
+
+void DiscordForwarder::resume(std::vector<DiscordJournal::Ref> stored)
+{
+	std::vector<WebhookLanes::Item> items;
+	items.reserve(stored.size());
+	for (auto &e : stored) {
+		try {
+			items.push_back(lane_job(e, builder_of(e->job)));
+		} catch (const std::exception &ex) {
+			pr_error(l_, "discord: dropped %s: its stored job is"
+				 " unreadable: %s", label_of(e->job).c_str(),
+				 ex.what());
+			journal_.ended(e);
+		}
+	}
+	lanes_.resume(std::move(items));
+}
+
+DiscordForwarder::Builder DiscordForwarder::builder_of(const DiscordJob &job)
+{
+	const nlohmann::json j = nlohmann::json::parse(job.payload);
+	const std::string url = job.webhook_url;
+	const int64_t chat_id = job.chat_id, message_id = job.message_id;
+
+	if (job.op == "text" || job.op == "media") {
+		const DiscordWebhook hook{ chat_id, url, j.at("types") };
+		Builder build;
+		if (job.op == "text") {
+			build = [this, fm = message_of(job, j),
+				 hook](std::vector<Request> &reqs) {
+				return build_text(fm, hook, reqs);
+			};
+		} else {
+			PendingMedia pm{};
+			pm.sender_id = j.at("sender_id");
+			pm.sender_chat_id = j.at("sender_chat_id");
+			pm.sender_name = j.at("sender_name");
+			pm.reply_to_chat_id = j.at("reply_to_chat_id");
+			pm.reply_to_msg_id = j.at("reply_to_msg_id");
+			pm.has_caption = j.at("has_caption");
+			pm.type = j.at("type");
+			const uint64_t files_id = j.at("files_id");
+			build = [this, chat_id, message_id, pm, files_id,
+				 hook](std::vector<Request> &reqs) {
+				return build_media(chat_id, message_id, pm,
+						   files_id, hook, reqs);
+			};
+		}
+		/* A crash can come between the post and the delete of its
+		 * row: do not post what is recorded as posted. */
+		return [this, build, url, chat_id, message_id,
+			op = job.op](std::vector<Request> &reqs) {
+			try {
+				for (const auto &s : db_->getSentMessages(
+					     chat_id, message_id, op.c_str()))
+					if (s.webhook_url == url)
+						return LaneResult();
+			} catch (const std::exception &e) {
+				/* Rather twice than never. */
+				pr_warn(l_, "discord: lookup of a resumed post"
+					" failed: %s", e.what());
+			}
+			return build(reqs);
+		};
+	}
+
+	const bool strays = j.at("strays");
+	if (job.op == "edit")
+		return [this, fm = message_of(job, j), url,
+			strays](std::vector<Request> &reqs) {
+			build_edit(fm, url, webhooks_for(fm.chat_id), strays,
+				   reqs);
+			return LaneResult();
+		};
+	return [this, chat_id, message_id, url,
+		strays](std::vector<Request> &reqs) {
+		build_tombstones(chat_id, message_id, url,
+				 webhooks_for(chat_id), strays, reqs);
+		return LaneResult();
+	};
 }
 
 /* Send @reqs from @next on; a rate limited one stays the next. */
-LaneResult DiscordForwarder::send(int64_t chat_id, int64_t message_id,
+LaneResult DiscordForwarder::send(const DiscordJournal::Ref &e,
 				  std::vector<Request> &reqs, size_t &next)
 {
 	while (next < reqs.size()) {
@@ -885,16 +1080,20 @@ LaneResult DiscordForwarder::send(int64_t chat_id, int64_t message_id,
 				r.status, detail.c_str());
 		}
 		if (rq.op == Request::Op::Post && !r.message_id.empty())
-			posted(chat_id, message_id, rq, r.message_id, reqs);
+			posted(e->job.chat_id, e->job.message_id, rq,
+			       r.message_id, reqs);
+		if (rq.op == Request::Op::Preview)
+			journal_.previewDone(e);
 		if (rq.op == Request::Op::Tombstone) {
 			/* Deletion is terminal: drop the tracking row so
 			 * nothing edits or re-tombstones the message later. */
 			try {
-				db_->deleteSentMessage(chat_id, message_id,
+				db_->deleteSentMessage(e->job.chat_id,
+						       e->job.message_id,
 						       rq.discord_id);
-			} catch (const std::exception &e) {
+			} catch (const std::exception &ex) {
 				pr_warn(l_, "discord: delete tracking row"
-					" failed: %s", e.what());
+					" failed: %s", ex.what());
 			}
 		}
 	}
@@ -967,11 +1166,15 @@ void DiscordForwarder::forward(const ForwardMessage &fm)
 	}
 
 	/* A caption/quote (if any) is sent now; the media (if any) follows. */
-	for (const auto &hook : hooks)
-		enqueue(hook.webhook_url, "the text", fm.chat_id, fm.message_id,
+	for (const auto &hook : hooks) {
+		nlohmann::json j = to_json(fm);
+		j["types"] = hook.types;
+		enqueue({ 0, hook.webhook_url, "text", fm.chat_id,
+			  fm.message_id, false, dump(j) },
 			[this, fm, hook](std::vector<Request> &reqs) {
 				return build_text(fm, hook, reqs);
 			});
+	}
 }
 
 LaneResult DiscordForwarder::build_text(const ForwardMessage &fm,
@@ -1020,9 +1223,14 @@ void DiscordForwarder::forward_edit(const ForwardMessage &fm)
 	/* Its original was never mirrored (see forward), so neither is this. */
 	if (hooks.empty() || is_bridge_bot(fm.sender_id))
 		return;
+	/* For the journal's order, which has to be the lane's. */
+	std::lock_guard<std::mutex> lk(media_mtx_);
 	for (size_t i = 0; i < hooks.size(); i++) {
 		const std::string &url = hooks[i].webhook_url;
-		enqueue(url, "an edit", fm.chat_id, fm.message_id,
+		nlohmann::json j = to_json(fm);
+		j["strays"] = i == 0;
+		enqueue({ 0, url, "edit", fm.chat_id, fm.message_id, false,
+			  dump(j) },
 			[this, fm, url, hooks, i](std::vector<Request> &reqs) {
 				build_edit(fm, url, hooks, i == 0, reqs);
 				return LaneResult();
@@ -1077,7 +1285,8 @@ void DiscordForwarder::forward_delete(int64_t chat_id, int64_t message_id)
 	recent_deletes_.mark(chat_id, message_id, now_epoch());
 	for (size_t i = 0; i < hooks.size(); i++) {
 		const std::string &url = hooks[i].webhook_url;
-		enqueue(url, "a delete", chat_id, message_id,
+		enqueue({ 0, url, "delete", chat_id, message_id, false,
+			  dump({ { "strays", i == 0 } }) },
 			[this, chat_id, message_id, url, hooks, i]
 			(std::vector<Request> &reqs) {
 				build_tombstones(chat_id, message_id, url,
@@ -1175,13 +1384,26 @@ void DiscordForwarder::on_media_stored(int64_t chat_id, int64_t message_id,
 		return;
 
 	/* Only the webhooks that take this type of media. */
-	for (const auto &hook : hooks_taking(webhooks_for(chat_id), pm.type))
-		enqueue(hook.webhook_url, "the media", chat_id, message_id,
+	for (const auto &hook : hooks_taking(webhooks_for(chat_id), pm.type)) {
+		nlohmann::json j = {
+			{ "sender_id", pm.sender_id },
+			{ "sender_chat_id", pm.sender_chat_id },
+			{ "sender_name", pm.sender_name },
+			{ "reply_to_chat_id", pm.reply_to_chat_id },
+			{ "reply_to_msg_id", pm.reply_to_msg_id },
+			{ "has_caption", pm.has_caption },
+			{ "type", pm.type },
+			{ "types", hook.types },
+			{ "files_id", files_id },
+		};
+		enqueue({ 0, hook.webhook_url, "media", chat_id, message_id,
+			  false, dump(j) },
 			[this, chat_id, message_id, pm, files_id, hook]
 			(std::vector<Request> &reqs) {
 				return build_media(chat_id, message_id, pm,
 						   files_id, hook, reqs);
 			});
+	}
 }
 
 LaneResult DiscordForwarder::build_media(int64_t chat_id, int64_t message_id,

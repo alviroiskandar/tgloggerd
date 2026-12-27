@@ -601,6 +601,7 @@ add_executable(discord_forwarder_db_test EXCLUDE_FROM_ALL
 	src/tgloggerd/DiscordForwarder.cpp
 	src/tgloggerd/DiscordClient.cpp
 	src/tgloggerd/WebhookLanes.cpp
+	src/tgloggerd/DiscordJournal.cpp
 	src/tgloggerd/ForwardFilter.cpp
 	src/tgloggerd/FileToken.cpp
 	src/tgloggerd/DB.cpp
