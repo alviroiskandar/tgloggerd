@@ -253,6 +253,13 @@ describe('real password fields', () => {
 	const ac = (name: string, root: ParentNode = document) => {
 		const i = root.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
 		expect(i.type).toBe('password');
+		// Its button shows it, and only it.
+		const eye = within(i.closest('label')!).getByRole('button', { name: /^Show / });
+		fireEvent.click(eye);
+		expect(i.type).toBe('text');
+		expect([...document.querySelectorAll('[aria-pressed="true"]')]).toEqual([eye]);
+		fireEvent.click(eye);
+		expect(i.type).toBe('password');
 		return i.getAttribute('autocomplete');
 	};
 
@@ -292,5 +299,12 @@ describe('real password fields', () => {
 		fireEvent.click(screen.getByRole('button', { name: /New account/ }));
 		const pw = screen.getByRole('dialog').querySelector<HTMLInputElement>('input[type=password]')!;
 		expect(pw.getAttribute('autocomplete')).toBe('new-password');
+		fireEvent.click(screen.getByRole('button', { name: 'Show first password' }));
+		expect(pw.type).toBe('text');
+	});
+
+	it('name each button of a form after its own field', () => {
+		renderPage('/settings');
+		expect(screen.getAllByRole('button', { name: /^Show / }).map((b) => b.getAttribute('aria-label'))).toEqual(['Show current password', 'Show new password', 'Show confirmed new password']);
 	});
 });

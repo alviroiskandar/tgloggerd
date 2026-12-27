@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { LogIn, TriangleAlert } from 'lucide-react';
 import { ThemeButton } from '../ui/Shell.tsx';
+import { PasswordInput } from '../ui/forms.tsx';
 import { Link } from '../nav.tsx';
 import { landing, login, loginToken } from '../api/auth.ts';
 import type { PageData } from '../page.ts';
@@ -58,7 +59,7 @@ function Login({ page }: { page: PageData<LoginProps> }) {
 				<p className="a-muted">Telegram archive. Sign in to browse it.</p>
 				{err && <div className="a-banner warn" role="alert"><TriangleAlert size={15} /><span>{err}</span></div>}
 				<label className="a-field"><span className="a-field-label">Username</span><input name="username" autoComplete="username" autoFocus required /></label>
-				<label className="a-field"><span className="a-field-label">Password</span><input name="password" type="password" autoComplete="current-password" required /></label>
+				<label className="a-field"><span className="a-field-label">Password</span><PasswordInput name="password" autoComplete="current-password" required /></label>
 				<button className="a-btn a-btn-primary a-wide" disabled={busy || !csrf}><LogIn size={15} />{busy ? 'Signing in...' : 'Sign in'}</button>
 				<p className="a-login-alt"><Link to="/password/forgot" className="a-link">Forgot your password?</Link></p>
 				<div className="a-login-foot"><ThemeButton viewer={page.viewer} /></div>
