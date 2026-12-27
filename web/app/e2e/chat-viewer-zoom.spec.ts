@@ -113,6 +113,25 @@ test('zooms by the wheel about the cursor, pans by a drag, toggles by a double c
 	await expect(viewer).toHaveCount(0);
 });
 
+test('a trackpad\'s flick pans to its end, also when the page is busy in the middle of it', async ({ page, request }) => {
+	const { viewer, img } = await open(page, request);
+	for (let k = 0; k < 5; k++) await viewer.getByRole('button', { name: 'Zoom in' }).click();
+	const r = (await img.boundingBox())!;
+	const before = await view(img);
+	const cdp = await page.context().newCDPSession(page);
+	const start = Date.now() / 1000;
+	// Stamped 16 ms apart, however fast the host sends them.
+	const scroll = (deltaY: number, k: number) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: r.x + r.width / 2, y: r.y + r.height / 2, deltaX: 0, deltaY, timestamp: start + 0.016 * k });
+	for (const [k, d] of [3, 8, 20].entries()) await scroll(d, k);
+	// Longer than the pause that ends a gesture (200 ms, in src/ui/zoom.ts).
+	// The next event is as large as a mouse wheel's notch.
+	const busy = page.evaluate(() => { const t = performance.now(); while (performance.now() - t < 500); });
+	await Promise.all([busy, ...[80, 110, 90, 60, 20].map((d, k) => scroll(d, k + 3))]);
+	await expect.poll(async () => (await view(img)).y).toBeLessThan(before.y - 31);
+	expect(await scale(img)).toBe(before.s);
+	await expect(viewer).toBeVisible();
+});
+
 test.describe('at a phone\'s width', () => {
 	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
