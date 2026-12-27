@@ -6,6 +6,7 @@
 package auth
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -129,6 +130,49 @@ func TestNeverExpiringSession(t *testing.T) {
 	sc := w.Header().Get("Set-Cookie")
 	if !strings.Contains(sc, "Max-Age=315360000") || strings.Contains(sc, "Secure") {
 		t.Errorf("Set-Cookie %q", sc)
+	}
+}
+
+// The browser keeps the cookie for as long as the session lasts,
+// whatever the timeout is.
+func TestCookieMaxAge(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	c := &Cookies{Signer: NewSigner(testKey), Timeout: 43200,
+		Now: func() time.Time { return now }}
+	for _, x := range []struct {
+		exp  int64
+		want string
+	}{
+		{0, "Max-Age=315360000"},
+		{NeverExpires, "Max-Age=315360000"},
+		{now.Unix() + 86400, "Max-Age=86400"},
+		{now.Unix() + 60, "Max-Age=60"},
+		{now.Unix(), "Max-Age=1"},
+	} {
+		w := httptest.NewRecorder()
+		c.Issue(w, Session{UID: 1, Exp: x.exp})
+		if sc := w.Header().Get("Set-Cookie"); !strings.Contains(sc, x.want+";") {
+			t.Errorf("expiry %d: Set-Cookie %q lacks %s", x.exp, sc, x.want)
+		}
+	}
+}
+
+func TestExtend(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	month := now.Unix() + 30*86400
+	c := &Cookies{Now: func() time.Time { return now }}
+	for _, x := range []struct{ exp, until, want int64 }{
+		{now.Unix() + 3600, math.MaxInt64, month},
+		{now.Unix() + 3600, now.Unix() + 7200, now.Unix() + 7200},
+		{now.Unix() + 3600, now.Unix() + 60, now.Unix() + 3600},
+		{now.Unix() + 3600, 0, now.Unix() + 3600},
+		{now.Unix() + 3600, NeverExpires, month},
+		{month + 86400, math.MaxInt64, month + 86400},
+		{0, math.MaxInt64, 0},
+	} {
+		if got := c.Extend(Session{Exp: x.exp}, x.until).Exp; got != x.want {
+			t.Errorf("Extend(%d, %d) = %d, want %d", x.exp, x.until, got, x.want)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ package server
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,12 +32,21 @@ import (
 const sessionTries = 64
 
 // startSession signs a session in: it records the session and sets
-// its cookie, which it returns. from is the key of the session the new
-// one replaces (a password change reissues the cookie), nil for a new
-// sign-in.
+// its cookie, which it returns. remember is for a sign-in that asked to
+// stay signed in (auth.RememberFor). from is the session the new one
+// replaces (a password change reissues the cookie), nil for a new
+// sign-in; the new one does not end before it.
 func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, r *http.Request,
-	uid uint64, username, role string, epoch uint32, from *[32]byte) (string, error) {
+	uid uint64, username, role string, epoch uint32, remember bool, from *auth.Session) (string, error) {
 	sess := s.cookies.NewSession(uid, username, role, epoch)
+	var fromKey *[32]byte
+	if from != nil {
+		fromKey = &from.Key
+		sess = s.cookies.Extend(sess, from.Exp)
+	}
+	if remember {
+		sess = s.cookies.Extend(sess, math.MaxInt64)
+	}
 	if sess.Exp == 0 {
 		// Every session would get the same cookie otherwise.
 		sess.Exp = auth.NeverExpires
@@ -45,7 +55,7 @@ func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, r *htt
 		raw := s.signer.EncodeSession(sess)
 		err := webdb.RecordSession(ctx, s.app, webdb.NewSession{
 			UID: uid, Key: auth.SessionKey(raw), Epoch: epoch, Expires: sess.Exp,
-			UserAgent: r.UserAgent(), IP: clientIP(r), From: from,
+			UserAgent: r.UserAgent(), IP: clientIP(r), From: fromKey,
 		})
 		if errors.Is(err, webdb.ErrSessionExists) {
 			sess.Exp--
@@ -74,8 +84,9 @@ func (s *Server) noteSessionUse(r *http.Request, sess *auth.Session) {
 			UserAgent: r.UserAgent(), IP: clientIP(r),
 		}
 		// A cookie with an expiry was issued a session timeout before
-		// it (a start in the future is taken as now); one that never
-		// expires tells nothing, so it starts now.
+		// it, or longer before if it was to stay signed in (a start in
+		// the future is taken as now); one that never expires tells
+		// nothing, so it starts now.
 		if t := s.cookies.Timeout; t > 0 && sess.Exp != 0 {
 			n.SignedIn = time.Unix(sess.Exp-int64(t), 0)
 		}
@@ -183,7 +194,7 @@ func (s *Server) endOtherSessions(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "audit", err)
 		return
 	}
-	raw, err := s.startSession(ctx, w, r, sess.UID, sess.Username, sess.Role, epoch, &sess.Key)
+	raw, err := s.startSession(ctx, w, r, sess.UID, sess.Username, sess.Role, epoch, false, &sess)
 	if err != nil {
 		s.internalError(w, "start session", err)
 		return

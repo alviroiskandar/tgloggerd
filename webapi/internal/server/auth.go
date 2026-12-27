@@ -200,6 +200,7 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		Remember bool   `json:"remember"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxLoginBody))
 	if err := dec.Decode(&in); err != nil {
@@ -272,7 +273,7 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := s.startSession(ctx, w, r, u.ID, u.Username, u.Role, u.Epoch, nil)
+	raw, err := s.startSession(ctx, w, r, u.ID, u.Username, u.Role, u.Epoch, in.Remember, nil)
 	if err != nil {
 		s.internalError(w, "start session", err)
 		return

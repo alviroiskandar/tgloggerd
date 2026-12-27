@@ -231,6 +231,86 @@ func TestSessionPasswordChangeKeepsRecord(t *testing.T) {
 	}
 }
 
+// A sign-in that asks to stay signed in lasts 30 days, in the cookie,
+// in the browser and in the record; one that does not is as before. A
+// reissued cookie does not end before the one it replaces.
+func TestSessionRemember(t *testing.T) {
+	t.Parallel()
+	db := freshAppDB(t)
+	hash, _ := auth.HashPassword("old-secret")
+	addUser(t, db, "wulan", hash, "member", true)
+	h := newHandler(db, 50)
+	signer := auth.NewSigner(testKey)
+	const hour, month = 3600, 30 * 86400
+
+	c := &client{t: t, h: h, cookies: map[string]string{}}
+	login := func(remember any) answer {
+		t.Helper()
+		tok := c.do("GET", "/api/login", "", nil).body["csrf"].(string)
+		in := map[string]any{"username": "wulan", "password": "old-secret"}
+		if remember != nil {
+			in["remember"] = remember
+		}
+		return c.do("POST", "/api/login", tok, in)
+	}
+	// lasts checks how long the session of the answer lasts, counted
+	// from now.
+	lasts := func(what string, a answer, want int64) {
+		t.Helper()
+		if a.status != 200 {
+			t.Fatalf("%s: %d %v", what, a.status, a.body)
+		}
+		raw := c.cookies[auth.SessionCookie]
+		s, ok := (&auth.Cookies{Signer: signer}).OpenSession(raw)
+		r, found := sessionRow(t, db, raw)
+		if !ok || !found || r.expires != s.Exp {
+			t.Fatalf("%s: cookie %+v %v, row %+v %v", what, s, ok, r, found)
+		}
+		near := func(got int64) bool { return got > want-60 && got <= want }
+		if left := s.Exp - time.Now().Unix(); !near(left) {
+			t.Errorf("%s: expires in %d s, want about %d", what, left, want)
+		}
+		for _, ck := range a.set {
+			if ck.Name == auth.SessionCookie && !near(int64(ck.MaxAge)) {
+				t.Errorf("%s: Max-Age %d, want about %d", what, ck.MaxAge, want)
+			}
+		}
+	}
+
+	for _, x := range []struct {
+		remember any
+		want     int64
+	}{{nil, hour}, {false, hour}, {true, month}} {
+		delete(c.cookies, auth.SessionCookie)
+		lasts("sign-in", login(x.remember), x.want)
+	}
+	delete(c.cookies, auth.SessionCookie)
+	if a := login("yes"); a.status != 400 || a.body["error"] != "bad_request" {
+		t.Fatalf("remember as a string: %d %v", a.status, a.body)
+	}
+
+	// Ten days into a remembered session, the reissued cookie keeps the
+	// twenty that are left.
+	for _, x := range []struct {
+		path string
+		body any
+	}{
+		{"/api/account/sessions/sign-out-others", nil},
+		{"/api/account/password", map[string]string{
+			"current_password": "old-secret", "new_password": "new-secret"}},
+	} {
+		s, _ := (&auth.Cookies{Signer: signer}).OpenSession(func() string {
+			delete(c.cookies, auth.SessionCookie)
+			login(true)
+			return c.cookies[auth.SessionCookie]
+		}())
+		s.Exp -= 10 * 86400
+		raw := signer.EncodeSession(s)
+		c.cookies[auth.SessionCookie] = raw
+		lasts(x.path, c.do("POST", x.path, signer.SessionCSRF(raw), x.body), 20*86400)
+	}
+}
+
 func TestSessionsListAndEnd(t *testing.T) {
 	t.Parallel()
 	db := freshAppDB(t)
