@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react';
-import { ChatPicker, Field, MultiPicker, PasswordInput } from './forms.tsx';
+import { ChatPicker, Field, MultiPicker, PasswordInput, SecretInput } from './forms.tsx';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -86,8 +86,27 @@ describe('a password field', () => {
 		expect(toggle().getAttribute('aria-pressed')).toBe('false');
 	});
 
-	it('is still named by the label around it', () => {
-		render(<Field label="New password" hint="At least 8 characters."><PasswordInput what="new password" /></Field>);
-		expect(document.querySelector('label')!.control).toBe(input());
+});
+
+describe('a field whose input has a button beside it', () => {
+	it('is named by its label alone and described by its hint', () => {
+		render(
+			<>
+				<Field label="New password" hint="At least 8 characters."><PasswordInput what="new password" /></Field>
+				<Field label="Token" hint="Saved write-only."><SecretInput id="bot-token" value="" onChange={() => {}} what="token" /></Field>
+			</>,
+		);
+		// A password input has no role to find it by until it is shown.
+		const pw = document.querySelector('input')!;
+		fireEvent.click(screen.getByRole('button', { name: 'Show new password' }));
+		expect(screen.getByRole('textbox', { name: 'New password', description: 'At least 8 characters.' })).toBe(pw);
+		expect(screen.getByRole('textbox', { name: 'Token', description: 'Saved write-only.' }).id).toBe('bot-token');
+		// A click on the label still goes to the input.
+		expect(pw.closest('label')!.control).toBe(pw);
+	});
+
+	it('points to no hint when there is none', () => {
+		render(<Field label="Password"><PasswordInput /></Field>);
+		expect(document.querySelector('input')!.hasAttribute('aria-describedby')).toBe(false);
 	});
 });

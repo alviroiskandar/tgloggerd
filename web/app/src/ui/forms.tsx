@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Form parts for the settings and administration pages.
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { track } from './busy.ts';
 import { Check, Eye, EyeOff, Search, X } from 'lucide-react';
 import { Avatar } from './primitives.tsx';
 import { searchChats, type ChatQuery } from '../api/search.ts';
 import type { PickItem } from '../types.ts';
 
+// Where the label and hint of the Field around an input are. The
+// <label> names its input after all the text in it, so also after a
+// button beside the input; one that has such a button points here
+// instead, to be named by the label alone and described by the hint.
+const FieldText = createContext<{ 'aria-labelledby'?: string; 'aria-describedby'?: string }>({});
+
 export function Field({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children: ReactNode }) {
+	const id = useId();
 	return (
 		<label className="a-field">
-			<span className="a-field-label">{label}</span>
-			{children}
-			{hint && <span className="a-field-hint">{hint}</span>}
+			<span className="a-field-label" id={`${id}l`}>{label}</span>
+			<FieldText value={{ 'aria-labelledby': `${id}l`, 'aria-describedby': hint ? `${id}h` : undefined }}>{children}</FieldText>
+			{hint && <span className="a-field-hint" id={`${id}h`}>{hint}</span>}
 		</label>
 	);
 }
@@ -35,9 +42,10 @@ export const NO_FILL = {
 // id must not look like a login field (never name, user, password...).
 export function SecretInput({ id, value, onChange, what, placeholder }: { id: string; value: string; onChange: (v: string) => void; what: string; placeholder?: string }) {
 	const [shown, setShown] = useState(false);
+	const field = useContext(FieldText);
 	return (
 		<span className="a-inputwrap">
-			<input type="text" id={id} name={id} className={shown ? '' : 'a-secret'} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
+			<input {...field} type="text" id={id} name={id} className={shown ? '' : 'a-secret'} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
 				{...NO_FILL} autoCorrect="off" autoCapitalize="off" spellCheck={false} />
 			<button type="button" className="a-icon-btn sm" aria-pressed={shown} aria-label={`Show ${what}`} title={shown ? `Hide ${what}` : `Show ${what}`} onClick={() => setShown((x) => !x)}>{shown ? <EyeOff size={14} /> : <Eye size={14} />}</button>
 		</span>
@@ -51,6 +59,7 @@ export function SecretInput({ id, value, onChange, what, placeholder }: { id: st
 // says whether it is shown); everything else goes to the input.
 export function PasswordInput({ what = 'password', ...input }: Omit<ComponentProps<'input'>, 'type'> & { what?: string }) {
 	const [shown, setShown] = useState(false);
+	const field = useContext(FieldText);
 	const toggle = useRef<HTMLButtonElement>(null);
 	// Submitting hides it again: the page may stay, with the field emptied
 	// for another password, and browsers may keep what a text field held.
@@ -62,7 +71,7 @@ export function PasswordInput({ what = 'password', ...input }: Omit<ComponentPro
 	}, []);
 	return (
 		<span className="a-password">
-			<input autoCorrect="off" autoCapitalize="off" spellCheck={false} {...input} type={shown ? 'text' : 'password'} />
+			<input {...field} autoCorrect="off" autoCapitalize="off" spellCheck={false} {...input} type={shown ? 'text' : 'password'} />
 			{/* Pressing it leaves the focus in the input, so typing goes on and a phone's keyboard stays open. */}
 			<button ref={toggle} type="button" className="a-icon-btn" aria-pressed={shown} aria-label={`Show ${what}`} title={shown ? `Hide ${what}` : `Show ${what}`}
 				onMouseDown={(e) => e.preventDefault()} onClick={() => setShown((x) => !x)}>{shown ? <EyeOff size={16} /> : <Eye size={16} />}</button>
