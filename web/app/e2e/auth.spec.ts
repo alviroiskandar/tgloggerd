@@ -113,3 +113,35 @@ test('the button lies inside its field on a phone, and leaves the text its room'
 	}
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test('the box to stay signed in is ticked by choice, outlives a refused try, and starts empty on the next visit', async ({ page, as }) => {
+	// Sign in, and return what the browser asked the server for.
+	const signIn = async (password: string) => {
+		await page.fill('input[name=username]', 'gw_admin');
+		await page.fill('input[name=password]', password);
+		const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/api/login'));
+		await page.click('button:has-text("Sign in")');
+		return ((await sent).postDataJSON() as { remember?: boolean }).remember;
+	};
+	await as('public');
+	await page.goto('/login');
+	const box = page.getByRole('checkbox', { name: 'Keep me signed in for 30 days' });
+	await expect(box).not.toBeChecked();
+	// By keyboard it comes after the password; a click on its words ticks it too.
+	await page.getByRole('button', { name: 'Show password' }).focus();
+	await page.keyboard.press('Tab');
+	await expect(box).toBeFocused();
+	await page.getByText('Keep me signed in for 30 days').click();
+	await expect(box).toBeChecked();
+	expect(await signIn('wrong')).toBe(true);
+	await expect(page.getByRole('alert')).toHaveText('Wrong username or password.');
+	await expect(box).toBeChecked();
+	expect(await signIn('standin')).toBe(true);
+	await expect(page.locator('.a-me-name')).toContainText('gw_admin');
+
+	await page.click('button[aria-label="Sign out"]');
+	await expect(page).toHaveURL(/\/login$/);
+	await expect(box).not.toBeChecked();
+	expect(await signIn('standin')).toBe(false);
+	await expect(page.locator('.a-me-name')).toContainText('gw_admin');
+});

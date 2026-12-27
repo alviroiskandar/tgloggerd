@@ -616,6 +616,8 @@
 .app .a-login h1 { font-size: 22px; }
 .app .a-login p { margin: -8px 0 4px; }
 .app .a-login-brand { padding: 0 0 6px; }
+.app .a-login-remember { justify-self: start; display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 13px; cursor: pointer; }
+.app .a-login-remember input { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); }
 .app .a-wide { width: 100%; justify-content: center; height: 38px; }
 .app .a-login-foot { display: flex; justify-content: center; }
 

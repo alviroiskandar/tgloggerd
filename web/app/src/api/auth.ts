@@ -15,8 +15,10 @@ export async function loginToken(): Promise<{ signed_in: boolean; csrf?: string 
 	return data ?? { signed_in: false };
 }
 
-export async function login(csrf: string, username: string, password: string): Promise<{ ok: true; landing?: string } | ({ ok: false; status: number } & Partial<LoginError> & { error: string })> {
-	const { data, error, response } = await api.POST('/api/login', { body: { username, password }, headers: { 'x-csrf-token': csrf } });
+// `remember` asks for a session of 30 days instead of the service's own
+// lifetime.
+export async function login(csrf: string, username: string, password: string, remember: boolean): Promise<{ ok: true; landing?: string } | ({ ok: false; status: number } & Partial<LoginError> & { error: string })> {
+	const { data, error, response } = await api.POST('/api/login', { body: { username, password, remember }, headers: { 'x-csrf-token': csrf } });
 	if (response.ok) return { ok: true, landing: data?.landing };
 	return { ok: false, status: response.status, ...((error ?? { error: 'unknown' }) as LoginError) };
 }

@@ -26,7 +26,31 @@ describe('sign-in', () => {
 		await waitFor(() => expect(go).toHaveBeenCalledWith('/groups'));
 		const post = callsTo(calls, 'POST', '/api/login')[0]!;
 		expect(post.headers.get('x-csrf-token')).toBe('pre-1');
-		expect(post.body).toEqual({ username: 'admin', password: 'standin' });
+		expect(post.body).toEqual({ username: 'admin', password: 'standin', remember: false });
+	});
+
+	it('asks to stay signed in only when the box is ticked, and keeps the choice after a refusal', async () => {
+		const calls = fakeApi('public', {
+			'GET /api/login': () => ({ signed_in: false, csrf: 'pre-1' }),
+			'POST /api/login': () => json(401, { error: 'invalid_credentials', message: 'Wrong username or password.', csrf: 'pre-2' }),
+		});
+		renderPage('/login', 'public');
+		await waitFor(() => expect((screen.getByRole('button', { name: /Sign in/ }) as HTMLButtonElement).disabled).toBe(false));
+		const box = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Keep me signed in for 30 days' });
+		expect(box.checked).toBe(false);
+		fill('username', 'admin'); fill('password', 'nope');
+		const send = async (n: number) => {
+			fireEvent.submit(document.querySelector('form')!);
+			await waitFor(() => expect(callsTo(calls, 'POST', '/api/login')).toHaveLength(n));
+			await screen.findByText('Wrong username or password.');
+		};
+		fireEvent.click(box);
+		await send(1);
+		expect(box.checked).toBe(true);
+		await send(2);
+		fireEvent.click(box);
+		await send(3);
+		expect(callsTo(calls, 'POST', '/api/login').map((c) => (c.body as { remember?: unknown }).remember)).toEqual([true, true, false]);
 	});
 
 	it('shows the error and retries with the fresh token the error carries', async () => {
