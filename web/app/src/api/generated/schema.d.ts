@@ -1534,6 +1534,8 @@ export interface components {
         LoginRequest: {
             username: string;
             password: string;
+            /** @description Stay signed in: the session lasts 30 days from now, instead of the service's session lifetime when that is shorter. Use does not extend it. False when left out. */
+            remember?: boolean;
         };
         SessionUser: {
             /** Format: int64 */

@@ -6,6 +6,7 @@
 package auth
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -152,6 +153,25 @@ func TestCookieMaxAge(t *testing.T) {
 		c.Issue(w, Session{UID: 1, Exp: x.exp})
 		if sc := w.Header().Get("Set-Cookie"); !strings.Contains(sc, x.want+";") {
 			t.Errorf("expiry %d: Set-Cookie %q lacks %s", x.exp, sc, x.want)
+		}
+	}
+}
+
+func TestExtend(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	month := now.Unix() + 30*86400
+	c := &Cookies{Now: func() time.Time { return now }}
+	for _, x := range []struct{ exp, until, want int64 }{
+		{now.Unix() + 3600, math.MaxInt64, month},
+		{now.Unix() + 3600, now.Unix() + 7200, now.Unix() + 7200},
+		{now.Unix() + 3600, now.Unix() + 60, now.Unix() + 3600},
+		{now.Unix() + 3600, 0, now.Unix() + 3600},
+		{now.Unix() + 3600, NeverExpires, month},
+		{month + 86400, math.MaxInt64, month + 86400},
+		{0, math.MaxInt64, 0},
+	} {
+		if got := c.Extend(Session{Exp: x.exp}, x.until).Exp; got != x.want {
+			t.Errorf("Extend(%d, %d) = %d, want %d", x.exp, x.until, got, x.want)
 		}
 	}
 }

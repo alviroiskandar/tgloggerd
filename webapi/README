@@ -118,12 +118,16 @@ text) and a fresh pre-login "csrf" token on refused logins.
                       session cookie.
 
     POST /api/login   X-CSRF-Token: <login token>
-                      {"username":"...","password":"..."}
+                      {"username":"...","password":"...",
+                      "remember":false}
                       200 {"user":{"id":1,"username":"admin",
                       "role":"admin"},"csrf":"<session token>",
                       "landing":"/"} and the tgw_session cookie;
                       landing is the account's landing page, where a
                       sign-in without a next page goes.
+                      remember (optional) makes the session last 30
+                      days instead of WEB_SESSION_TIMEOUT, if that is
+                      shorter.
                       403 csrf: the token or its cookie is missing or
                       wrong. 400 bad_request: the body is not JSON.
                       429 rate_limited: WEB_LOGIN_MAX_ATTEMPTS failures

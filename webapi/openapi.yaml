@@ -4995,6 +4995,12 @@ components:
           type: string
         password:
           type: string
+        remember:
+          type: boolean
+          description: >-
+            Stay signed in: the session lasts 30 days from now, instead
+            of the service's session lifetime when that is shorter. Use
+            does not extend it. False when left out.
     SessionUser:
       type: object
       required: [id, username, role, must_change_password]
