@@ -5,9 +5,10 @@
 // The page tests run on this data, so it is the contract the Go loaders
 // are held to; a mismatch here means the page tests and the description
 // disagree, and one of them must change.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { setEngine, viewOf, adminApi, dashboardSeries, federationGroups, badPref, groupPhotos, userPhotos, badRange, settingsState, chatFor, chatWindow, entities, historyApi, lookupName, pageData, sampleContacts, searchChats, type Persona, searchCapabilities, fetchFileApi } from '../../standin/fixtures.ts';
 import { loadSpec, responseSchema, validate, type Schema } from './schema.ts';
+import { login } from '../api/auth.ts';
 import { FORUM_GROUP, KINDS_GROUP, TOPICS, sampleOf } from '../../standin/kinds.ts';
 import { chatStream, privateMessages } from '../../../mockup/src/data/messages.js';
 import { groups } from '../../../mockup/src/data/groups.js';
@@ -346,6 +347,21 @@ describe('stand-in answers against webapi/openapi.yaml', () => {
 		ok(...adminApi('GET', 'federations/1', {}, 'superadmin'), '/api/federations/{id}');
 		for (const q of ['', 'limit=3', 'limit=3&cursor=3', 'q=dev']) ok(...federationGroups(0, new URLSearchParams(q), 'superadmin'), '/api/federations/{id}/groups');
 		ok(...adminApi('PATCH', 'federations/1', { description: 'For the contract' }, 'superadmin'), '/api/federations/{id}', 'patch');
+	});
+
+	it('a sign-in, staying signed in or not', async () => {
+		const sent: Request[] = [];
+		vi.stubGlobal('fetch', async (q: Request) => { sent.push(q); return new Response('{}', { headers: { 'content-type': 'application/json' } }); });
+		try {
+			for (const remember of [true, false]) await login('pre-1', 'admin', 'standin', remember);
+		} finally { vi.unstubAllGlobals(); }
+		expect(Object.keys(spec.components.schemas.LoginRequest!.properties!)).toContain('remember');
+		for (const [i, remember] of [true, false].entries()) {
+			const body = await sent[i]!.json() as unknown;
+			expect(body).toMatchObject({ remember });
+			expect(validate(spec, ref('LoginRequest'), body)).toEqual([]);
+		}
+		expect(validate(spec, ref('LoginRequest'), { username: 'admin', password: 'standin', remember: 'yes' })).not.toEqual([]);
 	});
 
 	it('a change of an exposed group\'s note or properties', () => {
