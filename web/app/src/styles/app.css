@@ -568,6 +568,14 @@
 .app .a-inputwrap input { border: 0; height: 100%; padding: 0; background: none; box-shadow: none !important; }
 /* Masks a secret typed into a text field (SecretInput in ui/forms.tsx). */
 .app input.a-secret { -webkit-text-security: disc; }
+/* PasswordInput in ui/forms.tsx. The button lies over the input's end
+   rather than beside it, so that the colour a browser gives a field it
+   filled in covers the whole field. */
+.app .a-password { position: relative; display: block; }
+.app .a-password input { padding-right: 38px; }
+.app .a-password .a-icon-btn { position: absolute; top: 3px; right: 3px; }
+/* Edge adds a button of its own to password fields. */
+.app .a-password input::-ms-reveal { display: none; }
 .app .a-picker { position: relative; }
 .app .a-picker-btn { width: 100%; height: 40px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 0 10px; cursor: pointer; text-align: left; color: var(--fg); }
 .app .a-picker-btn > .a-ellipsis { flex: 1; }

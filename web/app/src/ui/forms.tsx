@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Form parts for the settings and administration pages.
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { track } from './busy.ts';
 import { Check, Eye, EyeOff, Search, X } from 'lucide-react';
 import { Avatar } from './primitives.tsx';
@@ -40,6 +40,32 @@ export function SecretInput({ id, value, onChange, what, placeholder }: { id: st
 			<input type="text" id={id} name={id} className={shown ? '' : 'a-secret'} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
 				{...NO_FILL} autoCorrect="off" autoCapitalize="off" spellCheck={false} />
 			<button type="button" className="a-icon-btn sm" aria-pressed={shown} aria-label={`Show ${what}`} title={shown ? `Hide ${what}` : `Show ${what}`} onClick={() => setShown((x) => !x)}>{shown ? <EyeOff size={14} /> : <Eye size={14} />}</button>
+		</span>
+	);
+}
+
+// A password of an account of this site. Unlike SecretInput it is a real
+// type=password field, which password managers need to fill and save it;
+// the button turns that same input into a text field and back. `what`
+// names the password on the button (the name is stable, aria-pressed
+// says whether it is shown); everything else goes to the input.
+export function PasswordInput({ what = 'password', ...input }: Omit<ComponentProps<'input'>, 'type'> & { what?: string }) {
+	const [shown, setShown] = useState(false);
+	const toggle = useRef<HTMLButtonElement>(null);
+	// Submitting hides it again: the page may stay, with the field emptied
+	// for another password, and browsers may keep what a text field held.
+	useEffect(() => {
+		const form = toggle.current?.form;
+		const hide = () => setShown(false);
+		form?.addEventListener('submit', hide);
+		return () => form?.removeEventListener('submit', hide);
+	}, []);
+	return (
+		<span className="a-password">
+			<input autoCorrect="off" autoCapitalize="off" spellCheck={false} {...input} type={shown ? 'text' : 'password'} />
+			{/* Pressing it leaves the focus in the input, so typing goes on and a phone's keyboard stays open. */}
+			<button ref={toggle} type="button" className="a-icon-btn" aria-pressed={shown} aria-label={`Show ${what}`} title={shown ? `Hide ${what}` : `Show ${what}`}
+				onMouseDown={(e) => e.preventDefault()} onClick={() => setShown((x) => !x)}>{shown ? <EyeOff size={16} /> : <Eye size={16} />}</button>
 		</span>
 	);
 }

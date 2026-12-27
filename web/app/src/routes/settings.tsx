@@ -6,7 +6,7 @@ import { Bell, Bookmark, CircleCheck, LogOut, Mail, MailCheck, MailWarning, Moni
 import Shell from '../ui/Shell.tsx';
 import { Link, useNav } from '../nav.tsx';
 import { Avatar, Btn, Card, PageHead, Pill } from '../ui/primitives.tsx';
-import { Field, Switch } from '../ui/forms.tsx';
+import { Field, PasswordInput, Switch } from '../ui/forms.tsx';
 import { Modal } from '../ui/Modal.tsx';
 import { ApiError, api, ok, setSessionCsrf } from '../api/client.ts';
 import { ago, SITE_DEFAULTS } from '../format.ts';
@@ -70,7 +70,7 @@ function ChangeEmail({ onClose }: { onClose: () => void }) {
 				<form id="chg-email" className="a-form" onSubmit={submit}>
 					{err && <div className="a-banner warn" role="alert"><TriangleAlert size={15} /><span>{err}</span></div>}
 					<Field label="New email address" hint="Optional: leave it empty to remove your address."><input name="email" type="email" autoComplete="email" /></Field>
-					<Field label="Current password" hint="To confirm it is you."><input name="password" type="password" autoComplete="current-password" required /></Field>
+					<Field label="Current password" hint="To confirm it is you."><PasswordInput name="password" what="current password" autoComplete="current-password" required /></Field>
 				</form>
 			)}
 		</Modal>
@@ -110,9 +110,9 @@ function AccountPage({ page }: { page: PageData<AccountProps> }) {
 			<Card title="Change password" className="a-narrow">
 				{msg && <div className={`a-banner ${msg.ok ? '' : 'warn'}`} role={msg.ok ? 'status' : 'alert'}>{msg.ok ? <CircleCheck size={15} /> : <TriangleAlert size={15} />}<span>{msg.text}</span></div>}
 				<form className="a-form" onSubmit={changePassword}>
-					<Field label="Current password"><input name="current_password" type="password" autoComplete="current-password" required /></Field>
-					<Field label="New password" hint="At least 8 characters."><input name="new_password" type="password" autoComplete="new-password" minLength={8} required /></Field>
-					<Field label="Confirm new password"><input name="confirm_password" type="password" autoComplete="new-password" minLength={8} required /></Field>
+					<Field label="Current password"><PasswordInput name="current_password" what="current password" autoComplete="current-password" required /></Field>
+					<Field label="New password" hint="At least 8 characters."><PasswordInput name="new_password" what="new password" autoComplete="new-password" minLength={8} required /></Field>
+					<Field label="Confirm new password"><PasswordInput name="confirm_password" what="confirmed new password" autoComplete="new-password" minLength={8} required /></Field>
 					<p className="a-muted sm"><ShieldCheck size={13} /> Changing the password signs out every other browser and device.</p>
 					<div><button className="a-btn a-btn-primary">Change password</button></div>
 				</form>

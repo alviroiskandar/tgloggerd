@@ -7,7 +7,7 @@ import { Ban, Check, Copy, Crown, History, Info, KeyRound, LogOut, MailCheck, Ma
 import Shell from '../ui/Shell.tsx';
 import { useNav } from '../nav.tsx';
 import { Avatar, Btn, PageHead, Pill } from '../ui/primitives.tsx';
-import { Field, MultiPicker, Seg, Switch, type Finder, type PickItem } from '../ui/forms.tsx';
+import { Field, MultiPicker, PasswordInput, Seg, Switch, type Finder, type PickItem } from '../ui/forms.tsx';
 import { federationGroups } from '../api/federations.ts';
 import { Modal } from '../ui/Modal.tsx';
 import { ApiError, api, ok } from '../api/client.ts';
@@ -269,7 +269,7 @@ function Editor({ init, props, viewerRole, onClose, onSaved }: { init: Draft; pr
 								{mail && invite && email
 									? <p className="a-muted sm">The account chooses its password from the link. Needs mail set up on the server.</p>
 									: <Field label="First password" hint="Optional: leave it empty to have one generated and shown to you once. At least 8 characters. Either way, it must be changed at the first sign-in.">
-										<input type="password" value={firstPw} onChange={(e) => setFirstPw(e.target.value)} autoComplete="new-password" />
+										<PasswordInput what="first password" value={firstPw} onChange={(e) => setFirstPw(e.target.value)} autoComplete="new-password" />
 									</Field>}
 							</>
 						) : (

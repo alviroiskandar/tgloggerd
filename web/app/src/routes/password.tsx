@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { KeyRound, MailCheck, Send, TriangleAlert, CircleCheck } from 'lucide-react';
 import { ThemeButton } from '../ui/Shell.tsx';
+import { PasswordInput } from '../ui/forms.tsx';
 import { Link } from '../nav.tsx';
 import { loginToken } from '../api/auth.ts';
 import { ApiError, api, ok } from '../api/client.ts';
@@ -123,8 +124,8 @@ function SetPassword({ page }: { page: PageData<NoProps> }) {
 				</>
 			) : token && (
 				<>
-					<label className="a-field"><span className="a-field-label">New password</span><input name="new_password" type="password" autoComplete="new-password" minLength={8} autoFocus required /><span className="a-field-hint">At least 8 characters. A long passphrase is best.</span></label>
-					<label className="a-field"><span className="a-field-label">New password again</span><input name="confirm_password" type="password" autoComplete="new-password" minLength={8} required /></label>
+					<label className="a-field"><span className="a-field-label">New password</span><PasswordInput name="new_password" what="new password" autoComplete="new-password" minLength={8} autoFocus required /><span className="a-field-hint">At least 8 characters. A long passphrase is best.</span></label>
+					<label className="a-field"><span className="a-field-label">New password again</span><PasswordInput name="confirm_password" what="new password again" autoComplete="new-password" minLength={8} required /></label>
 					<button className="a-btn a-btn-primary a-wide" disabled={busy}><KeyRound size={15} />{busy ? 'Saving...' : 'Set password'}</button>
 				</>
 			)}

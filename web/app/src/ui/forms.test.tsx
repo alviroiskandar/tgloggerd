@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
-import { ChatPicker, Field, MultiPicker } from './forms.tsx';
+import { useState } from 'react';
+import { cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react';
+import { ChatPicker, Field, MultiPicker, PasswordInput } from './forms.tsx';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -18,5 +19,75 @@ describe('pickers inside a field label', () => {
 	it('name the multi-picker\'s input after what it adds, not after its chips', () => {
 		render(<Field label="Groups" hint="Hint."><MultiPicker value={[{ id: -1, title: 'Rust', kind: 'group' }]} onChange={() => {}} options={[]} placeholder="Add a group..." /></Field>);
 		expect(screen.getByRole('textbox', { name: 'Add a group...' })).toBeTruthy();
+	});
+});
+
+describe('a password field', () => {
+	const input = () => document.querySelector<HTMLInputElement>('input')!;
+	const toggle = () => screen.getByRole('button', { name: 'Show new password' });
+
+	it('is hidden at first, and its button shows and hides the same input without losing the text', () => {
+		render(<PasswordInput what="new password" name="new_password" autoComplete="new-password" minLength={8} required />);
+		const el = input();
+		expect(el.type).toBe('password');
+		expect(toggle().getAttribute('aria-pressed')).toBe('false');
+		expect(toggle().title).toBe('Show new password');
+		fireEvent.change(el, { target: { value: 'a long passphrase' } });
+		fireEvent.click(toggle());
+		expect(input()).toBe(el);
+		expect([el.type, el.value]).toEqual(['text', 'a long passphrase']);
+		// The name stays; aria-pressed tells the state.
+		expect(toggle().getAttribute('aria-pressed')).toBe('true');
+		expect(toggle().title).toBe('Hide new password');
+		fireEvent.click(toggle());
+		expect([el.type, el.value]).toEqual(['password', 'a long passphrase']);
+	});
+
+	it('passes the input\'s attributes on, and keeps browsers from correcting the text', () => {
+		render(<PasswordInput name="new_password" autoComplete="new-password" minLength={8} required />);
+		expect(input().name).toBe('new_password');
+		expect(input().getAttribute('autocomplete')).toBe('new-password');
+		expect(input().minLength).toBe(8);
+		expect(input().required).toBe(true);
+		expect(input().getAttribute('spellcheck')).toBe('false');
+		expect(input().getAttribute('autocapitalize')).toBe('off');
+		expect(input().getAttribute('autocorrect')).toBe('off');
+	});
+
+	it('works as a controlled field', () => {
+		function Controlled() {
+			const [v, setV] = useState('');
+			return <><PasswordInput what="new password" value={v} onChange={(e) => setV(e.target.value)} /><output>{v}</output></>;
+		}
+		render(<Controlled />);
+		fireEvent.click(toggle());
+		fireEvent.change(input(), { target: { value: 'typed in sight' } });
+		expect(screen.getByRole('status').textContent).toBe('typed in sight');
+		fireEvent.click(toggle());
+		expect([input().type, input().value]).toEqual(['password', 'typed in sight']);
+	});
+
+	it('does not submit its form with the button, and leaves the focus in the input when it is pressed', () => {
+		const submit = vi.fn((e: React.FormEvent) => e.preventDefault());
+		render(<form onSubmit={submit}><PasswordInput what="new password" /></form>);
+		fireEvent.click(toggle());
+		expect(submit).not.toHaveBeenCalled();
+		const down = createEvent.mouseDown(toggle());
+		fireEvent(toggle(), down);
+		expect(down.defaultPrevented).toBe(true);
+	});
+
+	it('hides the password again when its form is submitted', () => {
+		render(<form onSubmit={(e) => e.preventDefault()}><PasswordInput what="new password" /></form>);
+		fireEvent.click(toggle());
+		expect(input().type).toBe('text');
+		fireEvent.submit(document.querySelector('form')!);
+		expect(input().type).toBe('password');
+		expect(toggle().getAttribute('aria-pressed')).toBe('false');
+	});
+
+	it('is still named by the label around it', () => {
+		render(<Field label="New password" hint="At least 8 characters."><PasswordInput what="new password" /></Field>);
+		expect(document.querySelector('label')!.control).toBe(input());
 	});
 });

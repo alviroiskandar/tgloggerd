@@ -10,6 +10,7 @@ import { useNav } from '../nav.tsx';
 import { logout } from '../api/auth.ts';
 import { ApiError, api, ok, setSessionCsrf } from '../api/client.ts';
 import { AuthCard, Alert } from './password.tsx';
+import { PasswordInput } from '../ui/forms.tsx';
 import type { PageData } from '../page.ts';
 import type { RouteDef } from './index.tsx';
 import type { S } from '../api/schema.ts';
@@ -47,9 +48,9 @@ function PasswordChange({ page }: { page: PageData<PasswordChangeProps> }) {
 		<AuthCard page={page} title="Choose your own password" sub={<>You signed in as <b>{page.props.username}</b> with a temporary password. Choose your own before you go on; the temporary one stops working.</>} onSubmit={(e) => void submit(e)}>
 			{err && <Alert text={err} />}
 			<input type="text" name="username" autoComplete="username" value={page.props.username} readOnly hidden />
-			<label className="a-field"><span className="a-field-label">Temporary password</span><input name="current_password" type="password" autoComplete="current-password" autoFocus required /></label>
-			<label className="a-field"><span className="a-field-label">New password</span><input name="new_password" type="password" autoComplete="new-password" minLength={8} required /><span className="a-field-hint">At least 8 characters. A long passphrase is best.</span></label>
-			<label className="a-field"><span className="a-field-label">New password again</span><input name="confirm_password" type="password" autoComplete="new-password" minLength={8} required /></label>
+			<label className="a-field"><span className="a-field-label">Temporary password</span><PasswordInput name="current_password" what="temporary password" autoComplete="current-password" autoFocus required /></label>
+			<label className="a-field"><span className="a-field-label">New password</span><PasswordInput name="new_password" what="new password" autoComplete="new-password" minLength={8} required /><span className="a-field-hint">At least 8 characters. A long passphrase is best.</span></label>
+			<label className="a-field"><span className="a-field-label">New password again</span><PasswordInput name="confirm_password" what="new password again" autoComplete="new-password" minLength={8} required /></label>
 			<button className="a-btn a-btn-primary a-wide" disabled={busy}><KeyRound size={15} />{busy ? 'Saving...' : 'Set my password'}</button>
 			<p className="a-login-alt"><button type="button" className="a-link" onClick={() => void logout().finally(() => location.assign('/login'))}><LogOut size={13} /> Sign out</button></p>
 		</AuthCard>
